@@ -1,0 +1,46 @@
+# Pa55ive - Unkeyed Header Wordlist
+# Common headers that may be used by CDNs, load balancers, or caches
+# but not included as cache keys – useful for cache poisoning / SSRF.
+
+X-Forwarded-For
+X-Forwarded-Host
+X-Forwarded-Proto
+X-Forwarded-Scheme
+X-Forwarded-Port
+X-Real-IP
+X-Original-URL
+X-Rewrite-URL
+X-Override-URL
+X-HTTP-Method-Override
+X-HTTP-Method
+X-Method-Override
+X-Custom-IP-Authorization
+X-Originating-IP
+X-Remote-IP
+X-Remote-Addr
+X-Client-IP
+X-Host
+X-Forwarded-Server
+Forwarded
+True-Client-IP
+CF-Connecting-IP
+Fastly-Client-IP
+X-Cluster-Client-IP
+X-ProxyUser-Ip
+X-Original-Host
+X-Forwarded-Path
+X-Proxy-Url
+X-Backend-Host
+X-Debug
+X-Debug-Token
+X-Debug-Token-Link
+X-Accel-Buffering
+X-Accel-Limit-Rate
+Surrogate-Capability
+Cache-Control
+Pragma
+X-Cache
+X-Cache-Hit
+Vary
+X-Varnish
+X-Squid-Error
