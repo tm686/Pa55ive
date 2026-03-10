@@ -23,6 +23,8 @@ export interface Finding {
   reason:         string
   details:        Record<string, unknown>
   false_positive: boolean
+  host?:          string
+  url?:           string
 }
 
 export interface ScanRequest {
@@ -110,6 +112,7 @@ export interface JSFinding {
   line:                  number
   snippet:               string
   source:                'python' | 'jsanalyziz'
+  match?:                string      // exact regex match for inline highlight (sources, sinks)
   tainted?:              boolean
   preview?:              string
   endpoint?:             string
@@ -118,6 +121,48 @@ export interface JSFinding {
   sensitive?:            boolean     // path matches sensitive keywords
   version?:              string
   raw?:                  Record<string, unknown>
+}
+
+export interface BlindProbe {
+  id:            string
+  traffic_id:    string
+  param:         string
+  location:      'url' | 'body'
+  payload:       string
+  sleep_seconds: number
+  baseline_ms:   number
+  probe_ms:      number
+  time_diff_ms:  number
+  suspected:     boolean
+  orig_status:   number | null
+  probe_status:  number | null
+  orig_size:     number
+  probe_size:    number
+  size_diff:     number
+  orig_request:  string
+  probe_request: string
+  orig_response: string
+  probe_response:string
+  timestamp:     string
+}
+
+export interface StackHit {
+  tech:       string
+  category:   string   // server | language | framework | cms | db | waf | cdn | js_lib | api | cloud
+  confidence: 'high' | 'medium'
+  evidence:   string
+}
+
+export interface AttackRec {
+  attack:   string
+  why:      string
+  priority: 'high' | 'medium' | 'low'
+  sample:   string
+}
+
+export interface HostStack {
+  hits: StackHit[]
+  recs: AttackRec[]
 }
 
 export interface ModuleMap {
@@ -137,6 +182,27 @@ export interface HealthResponse {
   connections: number
   modules:     ModuleMap
   scope:       string[]
+}
+
+export interface HarvestedEndpoint {
+  id:            string
+  method:        string
+  host:          string
+  path:          string
+  tags:          string[]
+  count:         number
+  last_seen:     string
+  introspection?: boolean
+  alt_versions?: string[]
+}
+
+export interface MethodSwitchResult {
+  method:       string
+  status:       number | null
+  response_ms:  number | null
+  size:         number
+  body_snippet: string
+  interesting:  boolean
 }
 
 // WebSocket event shape

@@ -7,11 +7,24 @@ import { Filter, X, Zap } from 'lucide-react'
 interface Props {
   traffic:      TrafficEntry[]
   scanRequests: ScanRequest[]
+  scope:        string[]
+}
+
+// Simple frontend scope check (mirrors backend is_in_scope logic)
+function isInScope(host: string, scope: string[]): boolean {
+  if (!scope.length) return false
+  const h = host.toLowerCase()
+  return scope.some(s => {
+    const sl = s.toLowerCase()
+    const slashIdx = sl.indexOf('/')
+    const scopeHost = slashIdx >= 0 ? sl.slice(0, slashIdx) : sl
+    return h.includes(scopeHost) || scopeHost.includes(h)
+  })
 }
 
 // ── Proxy traffic tab ──────────────────────────────────────────────────────
 
-function ProxyTable({ traffic }: { traffic: TrafficEntry[] }) {
+function ProxyTable({ traffic, scope }: { traffic: TrafficEntry[]; scope: string[] }) {
   const [selected, setSelected] = useState<TrafficEntry | null>(null)
   const [host,     setHost]     = useState('')
   const [method,   setMethod]   = useState('')
@@ -66,6 +79,7 @@ function ProxyTable({ traffic }: { traffic: TrafficEntry[] }) {
           <table className="w-full text-xs">
             <thead className="sticky top-0 bg-surface border-b border-border">
               <tr>
+                <th className="th w-6" title="In scope (being analysed)">⬤</th>
                 <th className="th">Method</th>
                 <th className="th">Status</th>
                 <th className="th">Host</th>
@@ -75,25 +89,34 @@ function ProxyTable({ traffic }: { traffic: TrafficEntry[] }) {
               </tr>
             </thead>
             <tbody>
-              {filtered.map(entry => (
+              {filtered.map(entry => {
+                const inScope = isInScope(entry.host, scope)
+                return (
                 <tr key={entry.id}
                     onClick={() => setSelected(entry)}
                     className={`table-row-hover border-b border-border/30 ${
                       selected?.id === entry.id ? 'bg-accent/10' : ''
                     }`}>
+                  <td className="td w-6 text-center">
+                    <span
+                      title={inScope ? 'In scope — being analysed' : 'Out of scope — not analysed'}
+                      className={`text-[8px] ${inScope ? 'text-green-400' : 'text-gray-700'}`}
+                    >●</span>
+                  </td>
                   <td className="td"><MethodBadge method={entry.method} /></td>
                   <td className="td"><StatusBadge status={entry.status} /></td>
-                  <td className="td font-mono text-gray-300 max-w-[180px] truncate">{entry.host}</td>
+                  <td className={`td font-mono max-w-[180px] truncate ${inScope ? 'text-gray-200' : 'text-gray-500'}`}>{entry.host}</td>
                   <td className="td font-mono text-gray-400 max-w-[320px] truncate">{entry.path}</td>
                   <td className="td text-muted truncate max-w-[140px]">{entry.content_type.split(';')[0]}</td>
                   <td className="td text-muted font-mono">
                     {entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString() : '—'}
                   </td>
                 </tr>
-              ))}
+              )})}
+
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="text-center text-muted py-12 text-sm">
+                  <td colSpan={7} className="text-center text-muted py-12 text-sm">
                     {traffic.length === 0
                       ? 'No traffic yet. Browse a target through Burp.'
                       : 'No results match your filters.'}
@@ -193,8 +216,8 @@ function ScanTable({ scanRequests }: { scanRequests: ScanRequest[] }) {
                     </td>
                     <td className="px-3 py-2 font-mono text-cyan-300 truncate max-w-[96px]">{r.param}</td>
                     <td className="px-3 py-2 font-mono text-gray-300 truncate max-w-[320px]">
-                      <span className="text-muted">{r.url.replace(/\?.*$/, '')}</span>
-                      {' '}
+                      <span className="text-muted">{r.url.split('?')[0]}</span>
+                      {r.param && <span className="text-gray-500">?{r.param}=</span>}
                       <span className="text-red-300 font-bold">{r.payload}</span>
                     </td>
                     <td className="px-3 py-2 font-mono text-muted">
@@ -236,7 +259,7 @@ function ScanTable({ scanRequests }: { scanRequests: ScanRequest[] }) {
 
 // ── Main component ─────────────────────────────────────────────────────────
 
-export default function TrafficLog({ traffic, scanRequests }: Props) {
+export default function TrafficLog({ traffic, scanRequests, scope }: Props) {
   const [activeTab, setActiveTab] = useState<'proxy' | 'scan'>('proxy')
 
   return (
@@ -268,7 +291,7 @@ export default function TrafficLog({ traffic, scanRequests }: Props) {
       </div>
 
       <div className="flex-1 overflow-hidden">
-        {activeTab === 'proxy' && <ProxyTable traffic={traffic} />}
+        {activeTab === 'proxy' && <ProxyTable traffic={traffic} scope={scope} />}
         {activeTab === 'scan'  && <ScanTable  scanRequests={scanRequests} />}
       </div>
     </div>

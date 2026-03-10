@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pa55ive - Burp Extension Build Script
 # Compiles the Java extension and packages it as Pa55ive.jar
-# Requires: Java 11+, internet access (first run only, to download Montoya API)
+# Requires: Java 17+, internet access (first run only, to download Montoya API)
 
 set -euo pipefail
 
@@ -22,12 +22,14 @@ warn()  { echo -e "${YELLOW}[Pa55ive]${NC} $*"; }
 error() { echo -e "${RED}[Pa55ive]${NC} $*" >&2; exit 1; }
 
 # ---- Prerequisites ---------------------------------------------------------
-command -v java  >/dev/null 2>&1 || error "Java not found. Install JDK 11+."
-command -v javac >/dev/null 2>&1 || error "javac not found. Install JDK 11+."
+command -v java  >/dev/null 2>&1 || error "Java not found. Install JDK 17+:  sudo apt-get install openjdk-17-jdk"
+command -v javac >/dev/null 2>&1 || error "javac not found. Install JDK 17+: sudo apt-get install openjdk-17-jdk"
 
 JAVA_VER=$(java -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d'.' -f1)
-if [[ "$JAVA_VER" -lt 11 ]]; then
-    error "Java 11+ required (found Java $JAVA_VER)."
+if [[ "$JAVA_VER" -lt 17 ]]; then
+    error "Java 17+ required (found Java $JAVA_VER). Montoya API 2026.2 requires Java 17.
+  Ubuntu/Debian:  sudo apt-get install openjdk-17-jdk
+  Then retry:     bash build.sh"
 fi
 
 # ---- Download Montoya API JAR (first run) ----------------------------------
@@ -56,7 +58,7 @@ info "Compiling Java sources..."
 find "$SRC_DIR" -name "*.java" > /tmp/pa55ive_sources.txt
 
 javac \
-    -source 11 -target 11 \
+    -source 17 -target 17 \
     -cp "$MONTOYA_JAR" \
     -d "$BUILD_DIR" \
     @/tmp/pa55ive_sources.txt \

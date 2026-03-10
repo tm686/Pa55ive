@@ -27,7 +27,7 @@ pip3 install -r backend/requirements.txt --break-system-packages
 # 2. Install frontend dependencies
 cd frontend && npm install && cd ..
 
-# 3. Build the Burp extension (requires JDK 11+)
+# 3. Build the Burp extension (requires JDK 17+)
 cd extension && bash build.sh && cd ..
 
 # 4. Start everything
@@ -37,7 +37,7 @@ bash start.sh
 ### Windows 11
 
 ```
-1. Install JDK 11+  →  https://adoptium.net
+1. Install JDK 17+  →  https://adoptium.net
 2. Install Node.js  →  https://nodejs.org
 3. Install Python   →  https://python.org
 
@@ -84,5 +84,5 @@ See [USAGE.md](USAGE.md) for detailed feature documentation.
 
 - Python 3.10+
 - Node.js 18+
-- JDK 11+ (for building the extension)
+- JDK 17+ (for building the extension)
 - Burp Suite Pro (Community edition does not support extensions)

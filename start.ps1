@@ -3,7 +3,7 @@
 # Requirements:
 #   Python 3.10+  → https://python.org         (check "Add Python to PATH")
 #   Node.js 18+   → https://nodejs.org
-#   JDK 11+       → https://adoptium.net       (for building the extension)
+#   JDK 17+       → https://adoptium.net       (for building the extension)
 #
 # First-time setup:
 #   cd backend && pip install -r requirements.txt
@@ -33,12 +33,35 @@ if (-not $PythonCmd) {
     Fail "Python 3 not found.`nInstall from https://python.org and check 'Add Python to PATH'."
 }
 
-# ── Detect npm ────────────────────────────────────────────────────────────────
-if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-    Fail "npm not found.`nInstall Node.js from https://nodejs.org"
+# ── Detect npm / Node 18+ ────────────────────────────────────────────────────
+$NpmCmd = Get-Command npm -ErrorAction SilentlyContinue
+if (-not $NpmCmd) {
+    Fail "npm not found.`nInstall Node.js 18+ from https://nodejs.org"
+}
+try {
+    $nodeVer = (& node --version 2>&1) -replace 'v', ''
+    $nodeMajor = [int](($nodeVer -split '\.')[0])
+    if ($nodeMajor -lt 18) {
+        Fail "Node.js $nodeVer is too old. Pa55ive requires Node 18+.`nDownload from https://nodejs.org"
+    }
+} catch {
+    Fail "Could not determine Node.js version. Install Node 18+ from https://nodejs.org"
 }
 
-Write-Pa5 "Python: $PythonCmd  |  npm: $(npm --version)"
+Write-Pa5 "Python: $PythonCmd  |  Node: $(node --version)  |  npm: $(npm --version)"
+
+# ── Ensure backend dependencies are installed ─────────────────────────────────
+if (-not (Test-Path "$ScriptDir\backend\__pycache__") -and
+    -not (Test-Path "$ScriptDir\backend\venv")) {
+    Write-Warn "Backend dependencies may not be installed. Run: cd backend && pip install -r requirements.txt"
+}
+
+# ── Ensure frontend dependencies are installed ────────────────────────────────
+if (-not (Test-Path "$ScriptDir\frontend\node_modules")) {
+    Write-Pa5 "Frontend dependencies not found — running npm install..."
+    & cmd /c "cd `"$ScriptDir\frontend`" && npm install"
+    if ($LASTEXITCODE -ne 0) { Fail "npm install failed in frontend/. Check Node.js installation." }
+}
 
 # ── Start backend ─────────────────────────────────────────────────────────────
 Write-Pa5 "Starting FastAPI backend on http://127.0.0.1:8765 ..."
@@ -55,10 +78,11 @@ $BackendProc = Start-Process `
 Start-Sleep -Seconds 2
 
 # ── Start frontend ────────────────────────────────────────────────────────────
-Write-Pa5 "Starting React frontend on http://localhost:5173 ..."
+# Use cmd.exe to invoke npm so .cmd extension is handled correctly on Windows
+Write-Pa5 "Starting React frontend on http://127.0.0.1:5173 ..."
 $FrontendProc = Start-Process `
-    -FilePath "npm" `
-    -ArgumentList @("run", "dev", "--", "--host", "127.0.0.1") `
+    -FilePath "cmd.exe" `
+    -ArgumentList @("/c", "npm", "run", "dev", "--", "--host", "127.0.0.1") `
     -WorkingDirectory "$ScriptDir\frontend" `
     -PassThru
 

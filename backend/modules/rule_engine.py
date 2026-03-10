@@ -370,7 +370,6 @@ def rule_reflected_input(entry: dict) -> list[dict]:
                     "mako":       "${7*7} <%! import os %>${os.popen('id').read()}",
                 },
             ))
-        break   # One XSS finding per request
     return findings
 
 
@@ -393,20 +392,37 @@ def rule_cache_headers(entry: dict) -> list[dict]:
     """
     Cache-related headers present → flag for cache poisoning.
     """
+    # Only flag when there is evidence the response was actually served from
+    # cache (HIT status or Age > 0) AND the request has user-controlled params
+    # that could act as unkeyed inputs.
     resp_headers = entry.get("response_headers", {})
-    resp_lower   = {k.lower(): k for k in resp_headers}
-    cache_keys   = {"cache-control", "x-cache", "age", "cdn-cache-control",
-                    "surrogate-control", "cf-cache-status", "x-varnish",
-                    "surrogate-key", "fastly-restarts", "x-cache-hits"}
-    found = [resp_lower[k] for k in resp_lower if k in cache_keys]
-    if found:
-        return [_finding(
-            entry["id"], "Cache Poisoning",
-            confidence="low",
-            reason=f"Cache headers detected: {', '.join(found)}",
-            details={"headers": found},
-        )]
-    return []
+    resp_lower   = {k.lower(): v for k, v in resp_headers.items()}
+    url          = entry.get("url", "")
+
+    # Must have user-controlled params to be worth investigating
+    if "?" not in url:
+        return []
+
+    # Strong cache-hit signals
+    cf_status = resp_lower.get("cf-cache-status", "").upper()
+    x_cache   = resp_lower.get("x-cache", "").upper()
+    age       = resp_lower.get("age", "0")
+    cdn_hit   = (
+        "HIT" in cf_status
+        or "HIT" in x_cache
+        or (age.isdigit() and int(age) > 0)
+    )
+    if not cdn_hit:
+        return []
+
+    found = [k for k in ("cf-cache-status", "x-cache", "age", "x-varnish",
+                         "surrogate-control", "cdn-cache-control") if k in resp_lower]
+    return [_finding(
+        entry["id"], "Cache Poisoning",
+        confidence="low",
+        reason=f"Response served from cache with user params – test for unkeyed inputs: {', '.join(found)}",
+        details={"headers": {k: resp_lower[k] for k in found}},
+    )]
 
 
 _REDIRECT_PARAMS = re.compile(
@@ -480,6 +496,23 @@ def rule_sql_errors(entry: dict) -> list[dict]:
 
 
 _JWT_RE = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}')
+_JWT_CLAIMS = re.compile(r'"(iss|sub|exp|aud|iat|jti|nbf)"')
+
+def _is_real_jwt(token: str) -> bool:
+    """Decode the header and payload to confirm JWT structure."""
+    import base64
+    try:
+        parts = token.split(".")
+        if len(parts) < 2:
+            return False
+        for part in parts[:2]:
+            pad = part + "=" * (4 - len(part) % 4)
+            decoded = base64.urlsafe_b64decode(pad).decode("utf-8", errors="ignore")
+            if _JWT_CLAIMS.search(decoded) or '"alg"' in decoded or '"typ"' in decoded:
+                return True
+        return False
+    except Exception:
+        return False
 
 def rule_jwt_detected(entry: dict) -> list[dict]:
     """
@@ -494,7 +527,8 @@ def rule_jwt_detected(entry: dict) -> list[dict]:
         + " " + " ".join(str(v) for v in resp_headers.values())
         + " " + req_body + " " + resp_body[:4096]
     )
-    if _JWT_RE.search(combined):
+    m = _JWT_RE.search(combined)
+    if m and _is_real_jwt(m.group(0)):
         return [_finding(
             entry["id"], "JWT Attack",
             confidence="medium",
@@ -829,13 +863,7 @@ def rule_crlf(entry: dict) -> list[dict]:
                 details={"value": value[:80]},
             )]
 
-    # Still flag even without confirmed reflection — CRLF in URL is suspicious
-    return [_finding(
-        entry["id"], "CRLF Injection",
-        confidence="low",
-        reason="CRLF sequence detected in URL parameters – manual verification required",
-        details={"url": url[:200]},
-    )]
+    return []  # Only report if actually reflected in response headers
 
 
 # ---------------------------------------------------------------------------
@@ -977,6 +1005,167 @@ def rule_s3_exposure(entry: dict) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Info Disclosure rules (Panel 7)
+# ---------------------------------------------------------------------------
+
+_STACK_TRACE_PHP    = re.compile(r'(Fatal error:|Warning:.*on line \d|Parse error:)', re.I)
+_STACK_TRACE_JAVA   = re.compile(r'(\tat [\w$]+\.[\w$]+\(|Exception in thread|NullPointerException)', re.I)
+_STACK_TRACE_PYTHON = re.compile(r'(Traceback \(most recent call last\)|File ".*\.py", line \d)', re.I)
+_STACK_TRACE_NODE   = re.compile(r'(Error:.*at [\w]+\.js:\d|at Object\.<anonymous>)', re.I)
+_STACK_TRACE_DJANGO = re.compile(r'(Django Version:|Exception Type:|Request Method:)', re.I)
+_STACK_TRACE_LARAVEL= re.compile(r'(Illuminate\\|Symfony\\Component\\)', re.I)
+_STACK_TRACE_RAILS  = re.compile(r'(ActionView::|ActiveRecord::|Application Trace)', re.I)
+_STACK_TRACE_ASPNET = re.compile(r'(Stack Trace:|HttpException|\[HttpException|System\.Web\.)', re.I)
+_STACK_TRACE_SPRING = re.compile(r'(org\.springframework\.|Caused by: java\.)', re.I)
+
+_STACK_TRACE_PATTERNS: list[tuple[re.Pattern, str, str]] = [
+    (_STACK_TRACE_PHP,     'PHP',     'high'),
+    (_STACK_TRACE_JAVA,    'Java',    'high'),
+    (_STACK_TRACE_PYTHON,  'Python',  'high'),
+    (_STACK_TRACE_NODE,    'Node.js', 'medium'),
+    (_STACK_TRACE_DJANGO,  'Django',  'high'),
+    (_STACK_TRACE_LARAVEL, 'Laravel', 'high'),
+    (_STACK_TRACE_RAILS,   'Rails',   'high'),
+    (_STACK_TRACE_ASPNET,  'ASP.NET', 'high'),
+    (_STACK_TRACE_SPRING,  'Spring',  'high'),
+]
+
+def rule_stack_trace(entry: dict) -> list[dict]:
+    """Detect server-side stack traces / error pages in response body."""
+    body = entry.get('response_body', '')[:8192]
+    if not body:
+        return []
+    for pattern, platform, confidence in _STACK_TRACE_PATTERNS:
+        m = pattern.search(body)
+        if m:
+            return [_finding(
+                entry['id'], 'Stack Trace Disclosure',
+                confidence=confidence,
+                reason=f'{platform} stack trace or error message detected in response',
+                details={'platform': platform, 'match': m.group(0)[:120]},
+            )]
+    return []
+
+
+_PRIVATE_IP_RE = re.compile(
+    r'\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}'
+    r'|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}'
+    r'|192\.168\.\d{1,3}\.\d{1,3}'
+    r'|127\.0\.0\.\d{1,3})\b'
+)
+# Common false-positive values (RFC example addresses)
+_IP_FP = {'10.0.0.0', '10.0.0.1', '172.16.0.0', '192.168.0.0', '127.0.0.1'}
+# Skip script/style blocks
+_SCRIPT_STYLE_RE = re.compile(r'<(script|style)\b', re.I)
+
+def rule_internal_ip(entry: dict) -> list[dict]:
+    """Detect private IP addresses leaked in response body."""
+    ct = entry.get('content_type', '').lower()
+    # Only check HTML / text / JSON bodies, not binary
+    if any(x in ct for x in ('image/', 'font/', 'audio/', 'video/')):
+        return []
+    body = entry.get('response_body', '')[:16384]
+    m = _PRIVATE_IP_RE.search(body)
+    if not m:
+        return []
+    ip = m.group(0)
+    if ip in _IP_FP:
+        return []
+    return [_finding(
+        entry['id'], 'Internal IP Disclosure',
+        confidence='medium',
+        reason=f'Private IP address {ip!r} found in response body',
+        details={'ip': ip},
+    )]
+
+
+_AWS_ARN_RE      = re.compile(r'arn:aws:[a-z0-9\-]+:[a-z0-9\-]*:\d+:[^\s"\']{3,80}', re.I)
+_EC2_METADATA_RE = re.compile(r'169\.254\.169\.254')
+
+def rule_aws_arn(entry: dict) -> list[dict]:
+    """Detect AWS ARNs or EC2 metadata endpoint references in response body."""
+    body = entry.get('response_body', '')[:16384]
+    m = _AWS_ARN_RE.search(body)
+    if m:
+        return [_finding(
+            entry['id'], 'AWS Resource Disclosure',
+            confidence='high',
+            reason=f'AWS ARN exposed in response: {m.group(0)[:80]}',
+            details={'arn': m.group(0)[:120]},
+        )]
+    if _EC2_METADATA_RE.search(body):
+        return [_finding(
+            entry['id'], 'AWS Resource Disclosure',
+            confidence='high',
+            reason='EC2 instance metadata endpoint (169.254.169.254) found in response',
+            details={'match': '169.254.169.254'},
+        )]
+    return []
+
+
+_DEBUG_BODY_RE = re.compile(
+    r'(var_dump\s*\(|print_r\s*\(|debug_backtrace\s*\(|dd\s*\(|'
+    r'dump\s*\([^)]{0,60}\)|debug_print_backtrace)',
+    re.I
+)
+_DEBUG_HEADER_SYMFONY = re.compile(r'x-debug-token', re.I)
+_DJANGO_DEBUG = re.compile(r'DEBUG\s*=\s*True|You.*re seeing.*this error.*because.*DEBUG.*True', re.I)
+
+def rule_debug_info(entry: dict) -> list[dict]:
+    """Detect explicit debug output (var_dump, Symfony profiler, Django DEBUG=True)."""
+    body = entry.get('response_body', '')[:8192]
+    resp_lower = {k.lower(): v for k, v in entry.get('response_headers', {}).items()}
+
+    if resp_lower.get('x-debug-token'):
+        return [_finding(
+            entry['id'], 'Debug Information Disclosure',
+            confidence='medium',
+            reason='Symfony Profiler X-Debug-Token header present',
+            details={'header': f"x-debug-token: {resp_lower['x-debug-token'][:80]}"},
+        )]
+    if _DJANGO_DEBUG.search(body):
+        return [_finding(
+            entry['id'], 'Debug Information Disclosure',
+            confidence='high',
+            reason='Django DEBUG=True detected – full stack trace page exposed',
+            details={'match': 'Django DEBUG mode'},
+        )]
+    m = _DEBUG_BODY_RE.search(body)
+    if m:
+        return [_finding(
+            entry['id'], 'Debug Information Disclosure',
+            confidence='medium',
+            reason=f'Debug function call detected in response body: {m.group(0)[:60]}',
+            details={'match': m.group(0)[:80]},
+        )]
+    return []
+
+
+_OAUTH_RESPONSE_TYPE_RE = re.compile(r'response_type=(code|token)', re.I)
+_OAUTH_STATE_RE         = re.compile(r'[?&]state=', re.I)
+_OAUTH_REDIRECT_URI_RE  = re.compile(r'redirect_uri=([^&\s]+)', re.I)
+
+def rule_oauth_state(entry: dict) -> list[dict]:
+    """Detect OAuth flows missing the state parameter (CSRF risk)."""
+    method = entry.get('method', 'GET').upper()
+    if method != 'GET':
+        return []
+    url = entry.get('url', '')
+    if not _OAUTH_RESPONSE_TYPE_RE.search(url):
+        return []
+    redirect_m = _OAUTH_REDIRECT_URI_RE.search(url)
+    redirect   = redirect_m.group(1)[:120] if redirect_m else ''
+    if not _OAUTH_STATE_RE.search(url):
+        return [_finding(
+            entry['id'], 'OAuth Missing State Parameter',
+            confidence='high',
+            reason='OAuth authorisation request has no state parameter — CSRF attack possible',
+            details={'redirect_uri': redirect, 'url': url[:200]},
+        )]
+    return []
+
+
+# ---------------------------------------------------------------------------
 # Rule registry
 # ---------------------------------------------------------------------------
 RULES: list = [
@@ -999,6 +1188,11 @@ RULES: list = [
     rule_host_header_injection,
     rule_path_traversal,
     rule_s3_exposure,
+    rule_stack_trace,
+    rule_internal_ip,
+    rule_aws_arn,
+    rule_debug_info,
+    rule_oauth_state,
 ]
 
 
@@ -1007,10 +1201,13 @@ def run_rules(entry: dict) -> list[dict]:
     Run all registered rules against a traffic entry.
     Returns a (possibly empty) list of Finding dicts.
     """
+    import logging
+    _log = logging.getLogger("pa55ive.rules")
     results: list[dict] = []
     for rule in RULES:
         try:
             results.extend(rule(entry))
-        except Exception:
-            pass    # Never let a buggy rule break the pipeline
+        except Exception as exc:
+            _log.warning("Rule %s failed on %s: %s", rule.__name__,
+                         entry.get("url", "?")[:80], exc)
     return results

@@ -5,6 +5,7 @@ On process exit the interpreter discards everything automatically.
 """
 
 import asyncio
+import fnmatch
 import uuid
 from typing import Any
 
@@ -67,9 +68,21 @@ repeater_queue: list[dict] = []
 # List[dict] – Queue of requests to send to Burp Intruder (polled by extension)
 intruder_queue: list[dict] = []
 
+# dict[str, dict] – detected tech stack per host
+# value: {"hits": list[StackHit], "recs": list[AttackRec]}
+host_stacks: dict[str, dict] = {}
+
+# List[dict] – Blind SQLi repeater probe results
+blind_probes: list[dict] = []
+
+# List[dict] – Endpoint Harvester results (API/auth/debug endpoints seen in traffic)
+harvested_endpoints: list[dict] = []
+
 # Maximum number of traffic entries to keep in memory
-MAX_TRAFFIC   = 2000
-MAX_SCAN_REQS = 500
+MAX_TRAFFIC      = 2000
+MAX_SCAN_REQS    = 500
+MAX_BLIND_PROBES = 1000
+MAX_ENDPOINTS    = 5000
 
 
 # ---------------------------------------------------------------------------
@@ -81,16 +94,39 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
-def is_in_scope(host: str) -> bool:
+def is_in_scope(host: str, path: str = "") -> bool:
     """
-    Return True if *host* matches any entry in the scope set.
-    Matching is substring-based so 'example.com' covers 'sub.example.com'.
+    Return True if host+path matches any entry in the scope set.
+
+    Scope entries can be:
+      - Host only:  "example.com"         → matches any path on that host
+      - With path:  "example.com/api/v1/*" → matches only that path pattern
+
+    Host matching is substring-based so "example.com" covers "sub.example.com".
+    Path matching uses fnmatch wildcards (* and ?).
     An empty scope set means no active modules will fire.
     """
     if not scope:
         return False
     host_lower = host.lower()
-    return any(s.lower() in host_lower or host_lower in s.lower() for s in scope)
+    path_lower = (path or "/").lower()
+
+    for s in scope:
+        s_lower = s.lower()
+        if '/' in s_lower:
+            # Path-based pattern: split on first /
+            slash_idx   = s_lower.index('/')
+            scope_host  = s_lower[:slash_idx]
+            scope_path  = s_lower[slash_idx:]  # includes leading /
+            host_match  = scope_host in host_lower or host_lower in scope_host
+            path_match  = fnmatch.fnmatch(path_lower, scope_path)
+            if host_match and path_match:
+                return True
+        else:
+            # Host-only pattern
+            if s_lower in host_lower or host_lower in s_lower:
+                return True
+    return False
 
 
 def clear_all() -> None:
@@ -106,4 +142,7 @@ def clear_all() -> None:
     scan_requests.clear()
     repeater_queue.clear()
     intruder_queue.clear()
+    host_stacks.clear()
+    blind_probes.clear()
+    harvested_endpoints.clear()
     modules.update({k: (k in ("logger", "rule_engine", "js_analysis")) for k in modules})

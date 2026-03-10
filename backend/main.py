@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import state
 from ws.manager import manager
-from routers import traffic, findings, scope, modules, sqli, params, ai, export, js, dom, queue
+from routers import traffic, findings, scope, modules, sqli, params, ai, export, js, dom, queue, stacks, endpoints, method_switcher
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +64,9 @@ app.include_router(ai.router)
 app.include_router(js.router)
 app.include_router(dom.router)
 app.include_router(queue.router)
+app.include_router(stacks.router)
+app.include_router(endpoints.router)
+app.include_router(method_switcher.router)
 app.include_router(export.router)
 
 

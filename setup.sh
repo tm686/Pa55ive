@@ -12,12 +12,22 @@ warn()  { echo -e "${YELLOW}[setup]${NC} $*"; }
 error() { echo -e "${RED}[setup]${NC} $*" >&2; exit 1; }
 
 # ---- Check prerequisites ---------------------------------------------------
-command -v python3 >/dev/null 2>&1 || error "python3 not found"
-command -v pip3    >/dev/null 2>&1 || error "pip3 not found"
-command -v node    >/dev/null 2>&1 || error "node not found"
-command -v npm     >/dev/null 2>&1 || error "npm not found"
-command -v java    >/dev/null 2>&1 || error "java not found"
-command -v javac   >/dev/null 2>&1 || error "javac not found"
+command -v python3 >/dev/null 2>&1 || error "python3 not found. Install: sudo apt-get install python3"
+command -v node    >/dev/null 2>&1 || error "node not found. Install Node 18+: curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash - && sudo apt-get install -y nodejs"
+NODE_VER=$(node --version | sed 's/v//' | cut -d'.' -f1)
+if [[ "$NODE_VER" -lt 18 ]]; then
+    error "Node.js 18+ required (found v$(node --version | sed 's/v//')). Vite requires Node 18+.
+  Upgrade: curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash - && sudo apt-get install -y nodejs"
+fi
+command -v npm     >/dev/null 2>&1 || error "npm not found. Install: sudo apt-get install npm"
+command -v java    >/dev/null 2>&1 || error "java not found. Install: sudo apt-get install openjdk-17-jdk"
+command -v javac   >/dev/null 2>&1 || error "javac not found. Install: sudo apt-get install openjdk-17-jdk"
+
+# Install pip3 if missing (common on minimal Ubuntu installs)
+if ! command -v pip3 >/dev/null 2>&1; then
+    warn "pip3 not found — installing python3-pip..."
+    sudo apt-get install -y python3-pip || error "Failed to install python3-pip. Run: sudo apt-get install python3-pip"
+fi
 
 info "Java: $(java -version 2>&1 | head -1)"
 info "Python: $(python3 --version)"
@@ -25,7 +35,9 @@ info "Node: $(node --version)"
 
 # ---- Backend dependencies --------------------------------------------------
 info "Installing Python backend dependencies..."
-pip3 install -r "$SCRIPT_DIR/backend/requirements.txt" --quiet
+# --break-system-packages required on Ubuntu 23.04+ and Kali (PEP 668)
+pip3 install -r "$SCRIPT_DIR/backend/requirements.txt" --quiet --break-system-packages 2>/dev/null \
+    || pip3 install -r "$SCRIPT_DIR/backend/requirements.txt" --quiet
 info "Backend dependencies installed."
 
 # ---- Frontend dependencies -------------------------------------------------
@@ -49,7 +61,7 @@ echo "  Start the full stack:"
 echo "    ./start.sh"
 echo ""
 echo "  Or start each component manually:"
-echo "    Backend:  cd backend && uvicorn main:app --host 127.0.0.1 --port 8765"
+echo "    Backend:  cd backend && python3 -m uvicorn main:app --host 127.0.0.1 --port 8765"
 echo "    Frontend: cd frontend && npm run dev"
 echo ""
 echo "  Load into Burp:"

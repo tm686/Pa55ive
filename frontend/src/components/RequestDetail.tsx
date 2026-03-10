@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
-import { X, Send, Crosshair } from 'lucide-react'
-import type { TrafficEntry } from '../types'
+import { X, Send, Crosshair, RefreshCw } from 'lucide-react'
+import type { TrafficEntry, MethodSwitchResult } from '../types'
 import { MethodBadge, StatusBadge } from './Badge'
 import { api } from '../hooks/useApi'
 
@@ -12,9 +12,12 @@ interface Props {
 type Tab = 'request' | 'response' | 'headers'
 
 export default function RequestDetail({ entry, onClose }: Props) {
-  const [tab,         setTab]         = useState<Tab>('request')
-  const [sending,     setSending]     = useState<'' | 'repeater' | 'intruder'>('')
-  const [sentMsg,     setSentMsg]     = useState<string>('')
+  const [tab,             setTab]             = useState<Tab>('request')
+  const [sending,         setSending]         = useState<'' | 'repeater' | 'intruder'>('')
+  const [sentMsg,         setSentMsg]         = useState<string>('')
+  const [switchLoading,   setSwitchLoading]   = useState(false)
+  const [switchResults,   setSwitchResults]   = useState<MethodSwitchResult[] | null>(null)
+  const [switchOpen,      setSwitchOpen]      = useState(false)
 
   const sendTo = async (dest: 'repeater' | 'intruder') => {
     setSending(dest)
@@ -40,6 +43,20 @@ export default function RequestDetail({ entry, onClose }: Props) {
       setTimeout(() => setSentMsg(''), 3000)
     } finally {
       setSending('')
+    }
+  }
+
+  const runMethodSwitch = async () => {
+    setSwitchLoading(true)
+    setSwitchResults(null)
+    setSwitchOpen(true)
+    try {
+      const r = await api.post('/method-switch', { traffic_id: entry.id }) as { results: MethodSwitchResult[] }
+      setSwitchResults(r.results ?? [])
+    } catch {
+      setSwitchResults([])
+    } finally {
+      setSwitchLoading(false)
     }
   }
 
@@ -75,6 +92,14 @@ export default function RequestDetail({ entry, onClose }: Props) {
           <Crosshair size={11} />
           {sending === 'intruder' ? 'Sending…' : 'Intruder'}
         </button>
+        <button
+          onClick={runMethodSwitch}
+          disabled={switchLoading}
+          className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded border border-purple-700 text-purple-400 bg-purple-900/20 hover:bg-purple-900/40 transition-colors disabled:opacity-50"
+        >
+          <RefreshCw size={11} className={switchLoading ? 'animate-spin' : ''} />
+          {switchLoading ? 'Switching…' : 'Method Switch'}
+        </button>
         {sentMsg && (
           <span className={`text-xs ml-1 ${sentMsg.includes('✓') ? 'text-green-400' : 'text-red-400'}`}>
             {sentMsg}
@@ -84,6 +109,64 @@ export default function RequestDetail({ entry, onClose }: Props) {
           {entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString() : ''}
         </span>
       </div>
+
+      {/* Method Switch results */}
+      {switchOpen && (
+        <div className="border-b border-border bg-surface/30">
+          <div className="flex items-center gap-2 px-4 py-2">
+            <span className="text-xs font-medium text-purple-300">Method Switch Results</span>
+            <button
+              onClick={() => setSwitchOpen(false)}
+              className="ml-auto text-muted hover:text-white text-xs"
+            >
+              ✕
+            </button>
+          </div>
+          {switchLoading ? (
+            <div className="px-4 pb-3 text-xs text-muted">Probing all methods…</div>
+          ) : switchResults && switchResults.length > 0 ? (
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="text-left text-muted border-b border-border/40">
+                  <th className="px-4 py-1">Method</th>
+                  <th className="px-4 py-1">Status</th>
+                  <th className="px-4 py-1">Size</th>
+                  <th className="px-4 py-1">Time</th>
+                  <th className="px-4 py-1">Flag</th>
+                </tr>
+              </thead>
+              <tbody>
+                {switchResults.map(r => (
+                  <tr
+                    key={r.method}
+                    className={`border-b border-border/20 ${r.interesting ? 'bg-amber-900/20' : ''}`}
+                  >
+                    <td className="px-4 py-1 font-mono text-blue-300">{r.method}</td>
+                    <td className={`px-4 py-1 font-mono ${
+                      r.status === null ? 'text-muted' :
+                      r.status < 300 ? 'text-green-400' :
+                      r.status < 400 ? 'text-yellow-400' : 'text-red-400'
+                    }`}>
+                      {r.status ?? '—'}
+                    </td>
+                    <td className="px-4 py-1 text-muted">{r.size > 0 ? r.size : '—'}</td>
+                    <td className="px-4 py-1 text-muted font-mono">
+                      {r.response_ms !== null ? `${r.response_ms}ms` : '—'}
+                    </td>
+                    <td className="px-4 py-1">
+                      {r.interesting && (
+                        <span className="text-amber-400 font-bold">● interesting</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : switchResults !== null ? (
+            <div className="px-4 pb-3 text-xs text-muted">No results returned.</div>
+          ) : null}
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex border-b border-border shrink-0">

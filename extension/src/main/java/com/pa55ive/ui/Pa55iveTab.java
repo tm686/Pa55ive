@@ -338,7 +338,7 @@ public class Pa55iveTab {
     private void loadFromProxyHistory() {
         Set<String> hosts = new HashSet<>();
         try {
-            for (HttpRequestResponse rr : api.proxy().history()) {
+            for (var rr : api.proxy().history()) {
                 if (rr.request() != null && rr.request().httpService() != null) {
                     hosts.add(rr.request().httpService().host());
                 }

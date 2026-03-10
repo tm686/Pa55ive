@@ -17,37 +17,45 @@ from modules import throttle
 # Response diffing helpers
 # ---------------------------------------------------------------------------
 
+import re as _re
+
 def _normalise(text: str) -> str:
-    """
-    Strip dynamic noise (timestamps, nonces, random tokens) before diffing.
-    """
-    import re
-    # Remove common dynamic tokens: UUIDs, Unix timestamps, CSRF tokens
-    text = re.sub(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'UUID', text)
-    text = re.sub(r'\b\d{10,13}\b', 'TS', text)
-    text = re.sub(r'[A-Za-z0-9+/]{32,}={0,2}', 'TOKEN', text)
+    """Strip dynamic noise before diffing."""
+    text = _re.sub(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'UUID', text)
+    text = _re.sub(r'\b\d{10,13}\b', 'TS', text)
+    text = _re.sub(r'[A-Za-z0-9+/]{32,}={0,2}', 'TOKEN', text)
     return text
 
 
 def _fingerprint(resp: httpx.Response) -> str:
-    """Create a fingerprint of a response for diffing."""
+    """Fingerprint based on status + normalised body only — NOT content-length,
+    since length is checked separately with a tolerance."""
     normalised = _normalise(resp.text)
     return hashlib.sha256(
-        f"{resp.status_code}|{len(resp.content)}|{normalised[:4096]}".encode()
+        f"{resp.status_code}|{normalised[:4096]}".encode()
     ).hexdigest()
 
 
-def _responses_differ(baseline: httpx.Response, candidate: httpx.Response) -> bool:
-    """
-    Return True if the candidate response is meaningfully different from baseline.
-    Uses status code, content-length bucket, and body fingerprint.
-    """
-    if baseline.status_code != candidate.status_code:
+def _differs(ref: httpx.Response, candidate: httpx.Response, tolerance: int) -> bool:
+    """Return True if candidate meaningfully differs from ref given the tolerance."""
+    if ref.status_code != candidate.status_code:
         return True
-    # Allow ±50 bytes difference as noise
-    if abs(len(baseline.content) - len(candidate.content)) > 50:
+    if abs(len(ref.content) - len(candidate.content)) > tolerance:
         return True
-    return _fingerprint(baseline) != _fingerprint(candidate)
+    return _fingerprint(ref) != _fingerprint(candidate)
+
+
+def _score_confidence(baseline: httpx.Response,
+                      probe1: httpx.Response,
+                      probe2: httpx.Response) -> str:
+    """Both probes must differ from baseline. Score by how strongly."""
+    status_changed = baseline.status_code != probe1.status_code
+    len_diff = abs(len(baseline.content) - len(probe1.content))
+    if status_changed or len_diff > 200:
+        return "high"
+    if len_diff > 50:
+        return "medium"
+    return "low"
 
 
 # ---------------------------------------------------------------------------
@@ -74,7 +82,14 @@ def _load_wordlist(filename: str) -> list[str]:
 async def mine_params(entry: dict, wordlist: list[str] | None = None) -> list[dict]:
     """
     Guess hidden query/body parameters.
-    Sends a baseline request then probes each candidate param.
+
+    Anti-FP strategy (mirrors Burp Param Miner):
+      1. Take TWO baseline requests and measure natural variation.
+         If the endpoint is already unstable (baselines differ), skip it.
+      2. For each candidate send probe1 (value "pa55ive1").
+         If it doesn't differ from baseline, skip.
+      3. Send probe2 (value "pa55ive2").  Only report if probe2 ALSO differs
+         from baseline — this filters out one-off dynamic responses.
     """
     if not state.is_in_scope(entry.get("host", "")):
         return []
@@ -97,47 +112,65 @@ async def mine_params(entry: dict, wordlist: list[str] | None = None) -> list[di
 
     results: list[dict] = []
 
+    async def _req(client, params=None, hdrs=None):
+        p = params or original_params
+        h = hdrs   or headers
+        if method == "GET":
+            return await client.get(base_url, params=p, headers=h)
+        return await client.post(base_url, data=p, headers=h)
+
     async with httpx.AsyncClient(timeout=10, follow_redirects=True,
                                   verify=False) as client:
-        # Baseline
+        # ── Step 1: double baseline ──────────────────────────────────────────
         try:
-            if method == "GET":
-                baseline = await client.get(base_url, params=original_params,
-                                            headers=headers)
-            else:
-                baseline = await client.post(base_url, data=original_params,
-                                              headers=headers)
+            baseline1 = await _req(client)
+            baseline2 = await _req(client)
         except Exception:
             return []
 
-        # Probe each candidate – throttled to 1 req at a time, 750 ms apart
-        for candidate in candidates[:500]:    # Cap at 500 per run
-            test_params = dict(original_params)
-            test_params[candidate] = "pa55ive_probe_1"
-            try:
-                if method == "GET":
-                    resp = await throttle.request(
-                        client, "get", base_url,
-                        params=test_params, headers=headers)
-                else:
-                    resp = await throttle.request(
-                        client, "post", base_url,
-                        data=test_params, headers=headers)
+        # Measure natural variation; if endpoint is unstable, bail out
+        natural_diff = abs(len(baseline1.content) - len(baseline2.content))
+        if natural_diff > 200 or _fingerprint(baseline1) != _fingerprint(baseline2):
+            return []   # Too dynamic to mine reliably
 
-                if _responses_differ(baseline, resp):
-                    results.append({
-                        "id":           state.new_id(),
-                        "traffic_id":   entry["id"],
-                        "kind":         "param",
-                        "name":         candidate,
-                        "method":       method,
-                        "url":          base_url,
-                        "baseline_status":   baseline.status_code,
-                        "candidate_status":  resp.status_code,
-                        "baseline_length":   len(baseline.content),
-                        "candidate_length":  len(resp.content),
-                        "confidence":   "medium",
-                    })
+        # Use a tolerance of at least 50 bytes or 3× natural drift
+        tolerance = max(50, natural_diff * 3)
+
+        # ── Step 2 + 3: probe each candidate ────────────────────────────────
+        for candidate in candidates[:500]:
+            p1 = dict(original_params); p1[candidate] = "pa55ive1"
+            try:
+                probe1 = await throttle.request(
+                    client, method.lower(), base_url,
+                    **{"params" if method == "GET" else "data": p1},
+                    headers=headers)
+
+                if not _differs(baseline1, probe1, tolerance):
+                    continue   # No change on first probe — skip
+
+                # Verification probe with different value
+                p2 = dict(original_params); p2[candidate] = "pa55ive2"
+                probe2 = await throttle.request(
+                    client, method.lower(), base_url,
+                    **{"params" if method == "GET" else "data": p2},
+                    headers=headers)
+
+                if not _differs(baseline1, probe2, tolerance):
+                    continue   # Second probe didn't confirm — false positive
+
+                results.append({
+                    "id":               state.new_id(),
+                    "traffic_id":       entry["id"],
+                    "kind":             "param",
+                    "name":             candidate,
+                    "method":           method,
+                    "url":              base_url,
+                    "baseline_status":  baseline1.status_code,
+                    "candidate_status": probe1.status_code,
+                    "baseline_length":  len(baseline1.content),
+                    "candidate_length": len(probe1.content),
+                    "confidence":       _score_confidence(baseline1, probe1, probe2),
+                })
             except Exception:
                 pass
 
@@ -147,6 +180,7 @@ async def mine_params(entry: dict, wordlist: list[str] | None = None) -> list[di
 async def mine_headers(entry: dict, wordlist: list[str] | None = None) -> list[dict]:
     """
     Guess hidden/unkeyed HTTP request headers.
+    Same double-baseline + verification anti-FP strategy as mine_params.
     """
     if not state.is_in_scope(entry.get("host", "")):
         return []
@@ -155,53 +189,68 @@ async def mine_headers(entry: dict, wordlist: list[str] | None = None) -> list[d
     if not candidates:
         return []
 
-    base_url = entry["url"].split("?")[0]
-    method   = entry["method"].upper()
+    base_url     = entry["url"].split("?")[0]
+    method       = entry["method"].upper()
     base_headers = {k: v for k, v in entry.get("request_headers", {}).items()
                     if k.lower() not in ("content-length",)}
+    body         = entry.get("request_body", "")
 
     results: list[dict] = []
 
+    async def _req(client, hdrs):
+        if method == "GET":
+            return await client.get(base_url, headers=hdrs)
+        return await client.post(base_url, headers=hdrs, data=body)
+
     async with httpx.AsyncClient(timeout=10, follow_redirects=True,
                                   verify=False) as client:
-        # Baseline
+        # ── Double baseline ──────────────────────────────────────────────────
         try:
-            if method == "GET":
-                baseline = await client.get(base_url, headers=base_headers)
-            else:
-                baseline = await client.post(base_url, headers=base_headers,
-                                              data=entry.get("request_body", ""))
+            baseline1 = await _req(client, base_headers)
+            baseline2 = await _req(client, base_headers)
         except Exception:
             return []
 
-        for candidate in candidates[:300]:
-            test_headers = dict(base_headers)
-            test_headers[candidate] = "pa55ive_probe_1"
-            try:
-                if method == "GET":
-                    resp = await throttle.request(
-                        client, "get", base_url,
-                        headers=test_headers)
-                else:
-                    resp = await throttle.request(
-                        client, "post", base_url,
-                        headers=test_headers,
-                        data=entry.get("request_body", ""))
+        natural_diff = abs(len(baseline1.content) - len(baseline2.content))
+        if natural_diff > 200 or _fingerprint(baseline1) != _fingerprint(baseline2):
+            return []
 
-                if _responses_differ(baseline, resp):
-                    results.append({
-                        "id":                state.new_id(),
-                        "traffic_id":        entry["id"],
-                        "kind":              "header",
-                        "name":              candidate,
-                        "method":            method,
-                        "url":               base_url,
-                        "baseline_status":   baseline.status_code,
-                        "candidate_status":  resp.status_code,
-                        "baseline_length":   len(baseline.content),
-                        "candidate_length":  len(resp.content),
-                        "confidence":        "medium",
-                    })
+        tolerance = max(50, natural_diff * 3)
+
+        # ── Probe each candidate ─────────────────────────────────────────────
+        for candidate in candidates[:300]:
+            h1 = dict(base_headers); h1[candidate] = "pa55ive1"
+            try:
+                probe1 = await throttle.request(
+                    client, method.lower(), base_url,
+                    headers=h1,
+                    **({} if method == "GET" else {"data": body}))
+
+                if not _differs(baseline1, probe1, tolerance):
+                    continue
+
+                h2 = dict(base_headers); h2[candidate] = "pa55ive2"
+                probe2 = await throttle.request(
+                    client, method.lower(), base_url,
+                    headers=h2,
+                    **({} if method == "GET" else {"data": body}))
+
+                if not _differs(baseline1, probe2, tolerance):
+                    continue
+
+                results.append({
+                    "id":               state.new_id(),
+                    "traffic_id":       entry["id"],
+                    "kind":             "header",
+                    "name":             candidate,
+                    "method":           method,
+                    "url":              base_url,
+                    "baseline_status":  baseline1.status_code,
+                    "candidate_status": probe1.status_code,
+                    "baseline_length":  len(baseline1.content),
+                    "candidate_length": len(probe1.content),
+                    "confidence":       _score_confidence(baseline1, probe1, probe2),
+                })
             except Exception:
                 pass
 

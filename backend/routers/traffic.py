@@ -20,12 +20,18 @@ from modules.js_analyzer import analyze_js as py_analyze_js
 from modules.jsanalyziz_bridge import analyze as bridge_analyze
 from modules.dom_analyzer import analyze_js as dom_analyze_js
 from modules.js_deobfuscator import deobfuscate, extract_sourcemap_url
+from modules.stack_detector import detect_stack, get_recommendations
+from modules.endpoint_harvester import harvest as harvest_endpoint
 
 router = APIRouter(prefix="/api/traffic", tags=["traffic"])
 
 # Content-type patterns that indicate JavaScript
 _JS_CT = re.compile(r'javascript|ecmascript|text/js', re.I)
 _JS_URL = re.compile(r'\.m?js(\?|#|$)', re.I)
+
+# Limit concurrent JS analysis tasks to prevent memory exhaustion on
+# sites that serve hundreds of JS bundles
+_JS_SEM = asyncio.Semaphore(8)
 
 
 def _is_javascript(content_type: str, url: str) -> bool:
@@ -81,10 +87,31 @@ async def ingest(entry: TrafficEntry):
 
         new_findings: list[dict] = []
 
+        # ---- Endpoint Harvester (runs for all traffic, not scope-gated) --
+        new_ep = harvest_endpoint(record)
+
         # ---- Rule engine -----------------------------------------------
-        if state.modules.get("rule_engine"):
+        if state.modules.get("rule_engine") and state.is_in_scope(entry.host, entry.path):
             new_findings.extend(run_rules(record))
+            # Stamp host/url on every finding so the UI can show/filter by host
+            for f in new_findings:
+                f.setdefault("host", record["host"])
+                f.setdefault("url",  record["url"])
             state.findings.extend(new_findings)
+
+        # ---- Stack detection (fast regex, runs for all traffic) ----------
+        stack_broadcast: dict | None = None
+        new_stack_hits = detect_stack(record)
+        if new_stack_hits:
+            host = record["host"]
+            existing   = state.host_stacks.get(host, {"hits": [], "recs": []})
+            seen_techs = {h["tech"] for h in existing["hits"]}
+            added      = [h for h in new_stack_hits if h["tech"] not in seen_techs]
+            if added:
+                all_hits = existing["hits"] + added
+                all_recs = get_recommendations(all_hits)
+                state.host_stacks[host] = {"hits": all_hits, "recs": all_recs}
+                stack_broadcast = {"host": host, "hits": all_hits, "recs": all_recs}
 
     # Broadcast traffic immediately (before slower JS analysis)
     broadcast_record = {k: v for k, v in record.items() if k != "response_body"}
@@ -93,8 +120,14 @@ async def ingest(entry: TrafficEntry):
     if new_findings:
         await manager.broadcast("findings", {"items": new_findings})
 
+    if stack_broadcast:
+        await manager.broadcast("stack_update", stack_broadcast)
+
+    if new_ep:
+        await manager.broadcast("endpoint_harvested", {"item": new_ep})
+
     # ---- JS Analysis (runs outside the lock – can be slow) ---------------
-    if state.modules.get("js_analysis") and _is_javascript(entry.content_type, entry.url):
+    if state.modules.get("js_analysis") and _is_javascript(entry.content_type, entry.url) and state.is_in_scope(entry.host, entry.path):
         asyncio.create_task(_run_js_analysis(
             entry.response_body, entry.url, record["id"]
         ))
@@ -109,64 +142,66 @@ async def _run_js_analysis(js_body: str, source_url: str, traffic_id: str) -> No
 
     Before analysis: deobfuscate/unpack the JS so analyzers see cleaner code.
     After analysis: fetch and analyse embedded source map if present.
+
+    Semaphore-gated to max 8 concurrent tasks to prevent OOM on JS-heavy sites.
     """
-    # ---- Step 1: Deobfuscate — unpack packer, decode atob, hex escapes, etc.
-    processed_js, deob_flags = await asyncio.to_thread(deobfuscate, js_body)
+    async with _JS_SEM:
+        # ---- Step 1: Deobfuscate -----------------------------------------------
+        processed_js, deob_flags = await asyncio.to_thread(deobfuscate, js_body)
 
-    # ---- Step 2: Run analyzers concurrently on the processed (cleaner) source
-    py_task     = asyncio.to_thread(py_analyze_js, processed_js, source_url, traffic_id,
-                                    state.js_score_threshold)
-    bridge_task = bridge_analyze(js_body, source_url, traffic_id)   # bridge handles raw
-    dom_task    = asyncio.to_thread(dom_analyze_js, processed_js, source_url, traffic_id)
+        # ---- Step 2: Run analyzers concurrently --------------------------------
+        py_task     = asyncio.to_thread(py_analyze_js, processed_js, source_url, traffic_id,
+                                        state.js_score_threshold)
+        bridge_task = bridge_analyze(js_body, source_url, traffic_id)
+        dom_task    = asyncio.to_thread(dom_analyze_js, processed_js, source_url, traffic_id)
 
-    py_hits, bridge_hits, dom_hits = await asyncio.gather(
-        py_task, bridge_task, dom_task, return_exceptions=True
-    )
+        py_hits, bridge_hits, dom_hits = await asyncio.gather(
+            py_task, bridge_task, dom_task, return_exceptions=True
+        )
 
-    # ---- JS findings (py + bridge) -----------------------------------------
-    combined: list[dict] = []
-    if isinstance(py_hits, list):
-        for f in py_hits:
-            f.setdefault("source", "python")
-        combined.extend(py_hits)
-    if isinstance(bridge_hits, list):
-        combined.extend(bridge_hits)   # already tagged "jsanalyziz"
+        # ---- JS findings (py + bridge) -----------------------------------------
+        combined: list[dict] = []
+        if isinstance(py_hits, list):
+            for f in py_hits:
+                f.setdefault("source", "python")
+            combined.extend(py_hits)
+        if isinstance(bridge_hits, list):
+            combined.extend(bridge_hits)
 
-    # Emit a synthetic finding for each deobfuscation technique detected
-    if deob_flags:
-        combined.append({
-            "id":                    str(_uuid.uuid4()),
-            "traffic_id":            traffic_id,
-            "type":                  "obfuscation",
-            "name":                  "Obfuscated JavaScript",
-            "attack":                deob_flags[0],
-            "description":           " | ".join(deob_flags),
-            "confidence":            "high",
-            "score":                 80,
-            "likely_false_positive": False,
-            "source_url":            source_url,
-            "line":                  0,
-            "snippet":               "",
-            "source":                "python",
-        })
+        if deob_flags:
+            combined.append({
+                "id":                    str(_uuid.uuid4()),
+                "traffic_id":            traffic_id,
+                "type":                  "obfuscation",
+                "name":                  "Obfuscated JavaScript",
+                "attack":                deob_flags[0],
+                "description":           " | ".join(deob_flags),
+                "confidence":            "high",
+                "score":                 80,
+                "likely_false_positive": False,
+                "source_url":            source_url,
+                "line":                  0,
+                "snippet":               "",
+                "source":                "python",
+            })
 
-    if combined:
-        async with state._lock:
-            state.js_findings.extend(combined)
-        await manager.broadcast("js_findings", {"items": combined})
+        if combined:
+            async with state._lock:
+                state.js_findings.extend(combined)
+            await manager.broadcast("js_findings", {"items": combined})
 
-    # ---- DOM findings -------------------------------------------------------
-    if isinstance(dom_hits, list) and dom_hits:
-        async with state._lock:
-            state.dom_findings.extend(dom_hits)
-        await manager.broadcast("dom_findings", {"items": dom_hits})
+        # ---- DOM findings -------------------------------------------------------
+        if isinstance(dom_hits, list) and dom_hits:
+            async with state._lock:
+                state.dom_findings.extend(dom_hits)
+            await manager.broadcast("dom_findings", {"items": dom_hits})
 
-    # ---- Step 3: Source map — fetch and analyse original source if available
-    sm_url = extract_sourcemap_url(js_body)
-    if sm_url and not sm_url.startswith("data:"):
-        if not sm_url.startswith("http"):
-            sm_url = urljoin(source_url, sm_url)
-        asyncio.create_task(_fetch_and_analyze_sourcemap(sm_url, source_url, traffic_id))
+        # ---- Step 3: Source map -------------------------------------------------
+        sm_url = extract_sourcemap_url(js_body)
+        if sm_url and not sm_url.startswith("data:"):
+            if not sm_url.startswith("http"):
+                sm_url = urljoin(source_url, sm_url)
+            asyncio.create_task(_fetch_and_analyze_sourcemap(sm_url, source_url, traffic_id))
 
 
 async def _fetch_and_analyze_sourcemap(map_url: str, source_url: str, traffic_id: str) -> None:

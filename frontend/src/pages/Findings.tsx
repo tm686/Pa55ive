@@ -157,11 +157,21 @@ function dedupKey(f: Finding): string {
   return `${f.attack}||${param}`
 }
 
+const INFO_DISCLOSURE_ATTACKS = new Set([
+  'Stack Trace Disclosure',
+  'Internal IP Disclosure',
+  'AWS Resource Disclosure',
+  'Debug Information Disclosure',
+  'OAuth Missing State Parameter',
+])
+
 export default function Findings({ findings, traffic }: Props) {
   const [expanded,  setExpanded]  = useState<string | null>(null)
   const [filter,    setFilter]    = useState('')
   const [conf,      setConf]      = useState('')
+  const [hostFilter, setHostFilter] = useState('')
   const [hideFP,    setHideFP]    = useState(true)
+  const [infoOnly,  setInfoOnly]  = useState(false)
   // Local FP overrides so UI updates immediately without waiting for a reload
   const [fpOverride, setFpOverride] = useState<Record<string, boolean>>({})
 
@@ -178,10 +188,15 @@ export default function Findings({ findings, traffic }: Props) {
     for (const f of findings) {
       const isFP = fpOverride[f.id] ?? f.false_positive
       if (hideFP && isFP) continue
+      if (infoOnly && !INFO_DISCLOSURE_ATTACKS.has(f.attack)) continue
 
       const text = `${f.attack} ${f.reason}`.toLowerCase()
       if (filter && !text.includes(filter.toLowerCase())) continue
       if (conf && f.confidence !== conf) continue
+      if (hostFilter) {
+        const entryHost = f.host ?? trafficMap[f.traffic_id]?.host ?? ''
+        if (!entryHost.toLowerCase().includes(hostFilter.toLowerCase())) continue
+      }
 
       const key = dedupKey(f)
       if (!groups[key]) {
@@ -195,7 +210,7 @@ export default function Findings({ findings, traffic }: Props) {
     return Object.values(groups).sort((a, b) =>
       (ord[a.representative.confidence] ?? 9) - (ord[b.representative.confidence] ?? 9)
     )
-  }, [findings, filter, conf, hideFP, fpOverride])
+  }, [findings, filter, conf, hideFP, fpOverride, infoOnly, hostFilter])
 
   const toggle = (id: string) => setExpanded(prev => prev === id ? null : id)
 
@@ -218,6 +233,8 @@ export default function Findings({ findings, traffic }: Props) {
       <div className="flex items-center gap-2 px-4 py-2 border-b border-border shrink-0 flex-wrap">
         <input value={filter} onChange={e => setFilter(e.target.value)}
                placeholder="Search attack / reason…" className="filter-input flex-1" />
+        <input value={hostFilter} onChange={e => setHostFilter(e.target.value)}
+               placeholder="Host…" className="filter-input w-36" />
         <select value={conf} onChange={e => setConf(e.target.value)}
                 className="filter-input w-32">
           <option value="">All confidence</option>
@@ -225,6 +242,17 @@ export default function Findings({ findings, traffic }: Props) {
           <option value="medium">Medium</option>
           <option value="low">Low</option>
         </select>
+        <button
+          onClick={() => setInfoOnly(p => !p)}
+          className={`text-xs px-2.5 py-1 rounded border transition-colors ${
+            infoOnly
+              ? 'border-yellow-600 text-yellow-300 bg-yellow-900/20'
+              : 'border-border text-muted hover:text-white'
+          }`}
+          title="Show only Info Disclosure findings"
+        >
+          Info Disclosure
+        </button>
         <label className="flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none">
           <input type="checkbox" checked={hideFP} onChange={e => setHideFP(e.target.checked)}
                  className="accent-accent" />
@@ -264,6 +292,11 @@ export default function Findings({ findings, traffic }: Props) {
                     {isFP && (
                       <span className="text-xs text-amber-400 border border-amber-700 bg-amber-900/20 px-1.5 py-0.5 rounded">
                         FP
+                      </span>
+                    )}
+                    {(f.host || entry?.host) && (
+                      <span className="text-[10px] font-mono text-cyan-400 border border-cyan-800 bg-cyan-900/20 px-1.5 py-0.5 rounded truncate max-w-[200px]">
+                        {f.host ?? entry?.host}
                       </span>
                     )}
                   </div>

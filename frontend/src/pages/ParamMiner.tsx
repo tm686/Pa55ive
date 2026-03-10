@@ -1,15 +1,18 @@
 import React, { useState, useMemo, useEffect } from 'react'
 import type { ParamResult, TrafficEntry } from '../types'
+import type { ParamScanStatus } from '../components/Layout'
 import { ConfidenceBadge } from '../components/Badge'
+import RequestDetail from '../components/RequestDetail'
 import { api } from '../hooks/useApi'
-import { Play, AlertTriangle, ChevronDown, ChevronUp, RotateCcw, Zap } from 'lucide-react'
+import { Play, AlertTriangle, ChevronDown, ChevronUp, RotateCcw, Zap, CheckCircle, Loader } from 'lucide-react'
 
 interface Props {
   paramResults: ParamResult[]
   traffic:      TrafficEntry[]
+  scanStatus:   ParamScanStatus | null
 }
 
-export default function ParamMiner({ paramResults, traffic }: Props) {
+export default function ParamMiner({ paramResults, traffic, scanStatus }: Props) {
   const [selectedId,   setSelectedId]   = useState('')
   const [loading,      setLoading]      = useState(false)
   const [error,        setError]        = useState('')
@@ -21,10 +24,13 @@ export default function ParamMiner({ paramResults, traffic }: Props) {
   const [mode,         setMode]         = useState('both')
   const [defaultInfo,  setDefaultInfo]  = useState<{params: number; headers: number} | null>(null)
 
+  const [detailEntry,  setDetailEntry]  = useState<TrafficEntry | null>(null)
+
   // CeWL state
   const [cewlUrl,      setCewlUrl]      = useState('')
   const [cewlDepth,    setCewlDepth]    = useState(2)
   const [cewlMinLen,   setCewlMinLen]   = useState(5)
+  const [cewlBin,      setCewlBin]      = useState('')
   const [cewlLoading,  setCewlLoading]  = useState(false)
   const [cewlMsg,      setCewlMsg]      = useState('')
 
@@ -79,9 +85,10 @@ export default function ParamMiner({ paramResults, traffic }: Props) {
         url: cewlUrl,
         depth: cewlDepth,
         min_word_length: cewlMinLen,
+        binary_path: cewlBin.trim(),
       })
       setCustomWords(r.words.join('\n'))
-      const methodLabel = r.method === 'cewl' ? 'CeWL' : 'Python scraper (cewl not found)'
+      const methodLabel = r.method === 'cewl' ? 'CeWL binary' : 'Python scraper (no cewl binary)'
       setCewlMsg(`${methodLabel}: ${r.count} words from ${r.url}`)
     } catch (e: any) {
       setError(e.message ?? 'CeWL failed')
@@ -97,7 +104,8 @@ export default function ParamMiner({ paramResults, traffic }: Props) {
       : 'Default wordlist'
 
   return (
-    <div className="flex flex-col h-full overflow-hidden">
+    <div className="flex h-full overflow-hidden">
+    <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
       {/* Main controls */}
       <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-border shrink-0">
         <select
@@ -192,6 +200,17 @@ export default function ParamMiner({ paramResults, traffic }: Props) {
                   className="filter-input w-full"
                 />
               </div>
+              <div className="flex-1 min-w-[180px]">
+                <label className="text-[10px] text-muted block mb-0.5">
+                  CeWL binary path <span className="text-gray-600">(optional — leave blank to use Python scraper)</span>
+                </label>
+                <input
+                  value={cewlBin}
+                  onChange={e => setCewlBin(e.target.value)}
+                  placeholder="/path/to/cewl"
+                  className="filter-input w-full font-mono"
+                />
+              </div>
               <div>
                 <label className="text-[10px] text-muted block mb-0.5">Depth</label>
                 <input
@@ -262,8 +281,35 @@ export default function ParamMiner({ paramResults, traffic }: Props) {
         </div>
       )}
 
+      {/* Scan status banner */}
+      {scanStatus && (
+        <div className={`flex items-center gap-2 mx-4 mt-3 px-3 py-2 rounded text-xs shrink-0 border ${
+          scanStatus.error
+            ? 'bg-red-900/30 border-red-700 text-red-300'
+            : scanStatus.active
+              ? 'bg-blue-900/30 border-blue-700 text-blue-200'
+              : 'bg-green-900/30 border-green-700 text-green-300'
+        }`}>
+          {scanStatus.active ? (
+            <Loader size={13} className="animate-spin shrink-0" />
+          ) : scanStatus.error ? (
+            <AlertTriangle size={13} className="shrink-0" />
+          ) : (
+            <CheckCircle size={13} className="shrink-0" />
+          )}
+          <span className="truncate font-mono">{scanStatus.url}</span>
+          <span className="shrink-0 ml-auto pl-3">
+            {scanStatus.active
+              ? 'Mining…'
+              : scanStatus.error
+                ? `Error: ${scanStatus.error}`
+                : `Done — ${scanStatus.found} result${scanStatus.found !== 1 ? 's' : ''} found`}
+          </span>
+        </div>
+      )}
+
       {/* Results table */}
-      <div className="flex-1 overflow-auto">
+      <div className="flex-1 overflow-auto min-w-0">
         <table className="w-full text-xs">
           <thead className="sticky top-0 bg-surface border-b border-border">
             <tr>
@@ -278,7 +324,11 @@ export default function ParamMiner({ paramResults, traffic }: Props) {
           </thead>
           <tbody>
             {filtered.map(r => (
-              <tr key={r.id} className="border-b border-border/30 hover:bg-panel transition-colors">
+              <tr key={r.id}
+                  onClick={() => setDetailEntry(trafficMap[r.traffic_id] ?? null)}
+                  className={`border-b border-border/30 hover:bg-panel transition-colors cursor-pointer ${
+                    detailEntry && trafficMap[r.traffic_id]?.id === detailEntry.id ? 'bg-accent/10' : ''
+                  }`}>
                 <td className="td">
                   <span className={`text-xs px-2 py-0.5 rounded border font-mono ${
                     r.kind === 'header'
@@ -312,6 +362,13 @@ export default function ParamMiner({ paramResults, traffic }: Props) {
           </tbody>
         </table>
       </div>
+    </div>
+
+      {detailEntry && (
+        <div className="w-[480px] shrink-0 overflow-hidden border-l border-border">
+          <RequestDetail entry={detailEntry} onClose={() => setDetailEntry(null)} />
+        </div>
+      )}
     </div>
   )
 }

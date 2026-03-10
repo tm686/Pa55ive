@@ -1,6 +1,6 @@
 # Pa55ive - Extension Build Script (Windows PowerShell)
 # ─────────────────────────────────────────────────────────────────────────────
-# Requirements: JDK 11+ in PATH  →  https://adoptium.net
+# Requirements: JDK 17+ in PATH  →  https://adoptium.net
 # Usage:  powershell -ExecutionPolicy Bypass -File build.ps1
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -21,12 +21,16 @@ function Fail      { param([string]$Msg) Write-Host "[Pa55ive] ERROR: $Msg" -For
 
 # ── Prerequisites ─────────────────────────────────────────────────────────────
 if (-not (Get-Command javac -ErrorAction SilentlyContinue)) {
-    Fail "javac not found.`nInstall JDK 11+ from https://adoptium.net and add it to PATH."
+    Fail "javac not found.`nInstall JDK 17+ from https://adoptium.net and add it to PATH."
 }
 if (-not (Get-Command jar -ErrorAction SilentlyContinue)) {
     Fail "jar not found.  Make sure the JDK bin directory is in your PATH."
 }
-$javaVer = (& javac -version 2>&1) -replace 'javac ',''
+$javaVer = (& javac -version 2>&1) -replace 'javac ', ''
+$javaMajor = [int](($javaVer -split '[\._]')[0])
+if ($javaMajor -lt 17) {
+    Fail "JDK $javaVer is too old. Pa55ive requires JDK 17+.`nInstall from https://adoptium.net"
+}
 Write-Pa5 "javac $javaVer"
 
 # ── Download Montoya API JAR (first run only) ─────────────────────────────────
@@ -56,7 +60,7 @@ $SourceFiles = Get-ChildItem -Path $SrcDir -Filter "*.java" -Recurse |
 $TempList = [System.IO.Path]::GetTempFileName()
 try {
     $SourceFiles | Set-Content -Path $TempList -Encoding UTF8
-    & javac -source 11 -target 11 -cp $MontoyaJar -d $BuildDir "@$TempList"
+    & javac -source 17 -target 17 -cp $MontoyaJar -d $BuildDir "@$TempList"
     if ($LASTEXITCODE -ne 0) { Fail "Compilation failed." }
 } finally {
     Remove-Item $TempList -ErrorAction SilentlyContinue

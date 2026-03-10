@@ -149,7 +149,7 @@ export default function SettingsPage() {
         <section>
           <h2 className="text-base font-semibold text-white mb-1">Scope</h2>
           <p className="text-xs text-muted mb-4">
-            Active modules (SQLi, Param Miner) only fire against hosts listed here.
+            Only traffic matching these entries will be analysed. Supports path patterns — <span className="font-mono text-gray-400">example.com/api/*</span> restricts to that path prefix.
             Pattern matching is substring-based: <code className="text-accent">example.com</code> covers
             all subdomains.
           </p>
@@ -159,7 +159,7 @@ export default function SettingsPage() {
               value={newHost}
               onChange={e => setNewHost(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && handleAddScope()}
-              placeholder="example.com"
+              placeholder="example.com  or  example.com/api/v1/*"
               className="filter-input flex-1"
             />
             <button

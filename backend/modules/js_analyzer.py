@@ -406,6 +406,11 @@ def _line_number(content: str, match: re.Match) -> int:
     return content[: match.start()].count("\n") + 1
 
 
+def _match_str(m: re.Match, max_len: int = 120) -> str:
+    """Return the exact regex match text for frontend highlighting."""
+    return m.group(0)[:max_len]
+
+
 def _snippet(lines: list[str], line: int, radius: int = 3) -> str:
     start = max(0, line - 1 - radius)
     end   = min(len(lines), line - 1 + radius + 1)
@@ -687,6 +692,7 @@ def analyze_js(js_content: str, source_url: str, traffic_id: str,
                 "name":        rule.name,
                 "attack":      "DOM XSS Source",
                 "description": rule.description,
+                "match":       _match_str(m),
                 "line":        line,
                 "snippet":     _snippet(lines, line),
                 "score":       Score.BASE + rule.base_score,
@@ -714,6 +720,7 @@ def analyze_js(js_content: str, source_url: str, traffic_id: str,
                 "attack":      rule.attack,
                 "description": f"Dangerous sink: {rule.name}",
                 "tainted":     tainted,
+                "match":       _match_str(m),
                 "line":        line,
                 "snippet":     _snippet(lines, line),
                 "score":       base,

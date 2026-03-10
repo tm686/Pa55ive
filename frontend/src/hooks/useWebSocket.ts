@@ -10,7 +10,10 @@ import type { WSEvent } from '../types'
 
 type Listener = (event: WSEvent) => void
 
-const WS_URL = `ws://${window.location.hostname}:8765/ws`
+// Always connect to 127.0.0.1 — the backend only ever runs locally.
+// Using window.location.hostname can break on Ubuntu where "localhost" resolves
+// to ::1 (IPv6) but uvicorn only binds to 127.0.0.1 (IPv4).
+const WS_URL = 'ws://127.0.0.1:8765/ws'
 
 // Singleton connection shared across all hook instances
 let ws: WebSocket | null = null

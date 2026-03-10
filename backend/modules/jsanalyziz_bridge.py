@@ -50,24 +50,26 @@ def _normalise(raw: dict, traffic_id: str, source_url: str) -> list[dict]:
 
         # Map JSAnalyziz types to Pa55ive types
         type_map = {
-            "dangerous_sink":    "sink",
-            "network":           "network",
-            "auth_indicator":    "auth",
-            "mutation_merge":    "sink",
-            "ssrf_indicator":    "network",
-            "file_upload":       "network",
-            "secret_indicator":  "secret",
+            "dangerous_sink":      "sink",
+            "dom_source":          "source",
+            "network":             "network",
+            "auth_indicator":      "auth",
+            "mutation_merge":      "sink",
+            "ssrf_indicator":      "network",
+            "file_upload":         "network",
+            "secret_indicator":    "secret",
             "library_fingerprint": "library",
         }
         finding_type = type_map.get(d.get("type", ""), d.get("type", "general"))
 
         # Build a human-readable name
         name = (
-            d.get("sink")       or
-            d.get("library")    or
+            d.get("sink")        or
+            d.get("name")        or
+            d.get("library")     or
             d.get("secret_type") or
-            d.get("key")        or
-            d.get("category")   or
+            d.get("key")         or
+            d.get("category")    or
             finding_type
         )
 

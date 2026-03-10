@@ -23,19 +23,41 @@ class CewlRequest(BaseModel):
     url:             str
     depth:           int = 2
     min_word_length: int = 5
+    binary_path:     str = ""   # optional path to cewl binary if not in PATH
 
 
 async def _run_and_store(entry: dict, wordlist: list[str] | None, mode: str) -> None:
-    results = await run_param_miner(
-        entry,
-        param_wordlist=wordlist,
-        header_wordlist=wordlist,
-        mode=mode,
-    )
+    await manager.broadcast("param_scan_start", {
+        "traffic_id": entry["id"],
+        "url":        entry["url"],
+        "mode":       mode,
+    })
+    try:
+        results = await run_param_miner(
+            entry,
+            param_wordlist=wordlist,
+            header_wordlist=wordlist,
+            mode=mode,
+        )
+    except Exception as exc:
+        await manager.broadcast("param_scan_done", {
+            "traffic_id": entry["id"],
+            "url":        entry["url"],
+            "found":      0,
+            "error":      str(exc),
+        })
+        return
+
     if results:
         async with state._lock:
             state.param_results.extend(results)
         await manager.broadcast("param_results", {"items": results})
+
+    await manager.broadcast("param_scan_done", {
+        "traffic_id": entry["id"],
+        "url":        entry["url"],
+        "found":      len(results),
+    })
 
 
 @router.post("/mine")
@@ -70,15 +92,26 @@ async def wordlist_info():
 async def run_cewl(req: CewlRequest):
     """
     Generate a wordlist from a URL.
-    Uses native cewl if available (Kali/Ubuntu); falls back to the built-in
-    Python scraper on Windows or any platform without Ruby/cewl installed.
+    Uses cewl binary if found in PATH or at the provided binary_path.
+    Falls back to the built-in Python scraper otherwise.
     Response includes a 'method' field: 'cewl' | 'python-scraper'.
     """
-    if shutil.which("cewl"):
-        # ── Native cewl (Kali pre-installed; Ubuntu: sudo apt install cewl) ──
+    import os
+    cewl_bin = (
+        req.binary_path.strip()
+        or shutil.which("cewl")
+        or None
+    )
+    # Validate custom path exists and is executable
+    if cewl_bin and not (os.path.isfile(cewl_bin) and os.access(cewl_bin, os.X_OK)):
+        raise HTTPException(status_code=400,
+                            detail=f"CeWL binary not found or not executable: {cewl_bin}")
+
+    if cewl_bin:
+        # ── Native cewl ──────────────────────────────────────────────────────
         try:
             proc = subprocess.run(
-                ["cewl", req.url,
+                [cewl_bin, req.url,
                  "-d", str(req.depth),
                  "-m", str(req.min_word_length),
                  "--lowercase"],
