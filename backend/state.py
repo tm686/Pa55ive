@@ -78,11 +78,18 @@ blind_probes: list[dict] = []
 # List[dict] – Endpoint Harvester results (API/auth/debug endpoints seen in traffic)
 harvested_endpoints: list[dict] = []
 
+# List[dict] – Reflection probe sessions
+# Each entry: {id, traffic_id, url, host, method, timestamp,
+#              params: [ReflectedParam], reflected_count,
+#              xss_probes: [XssProbeResult], xss_probe_done}
+reflection_results: list[dict] = []
+
 # Maximum number of traffic entries to keep in memory
-MAX_TRAFFIC      = 2000
-MAX_SCAN_REQS    = 500
-MAX_BLIND_PROBES = 1000
-MAX_ENDPOINTS    = 5000
+MAX_TRAFFIC           = 2000
+MAX_SCAN_REQS         = 500
+MAX_BLIND_PROBES      = 1000
+MAX_ENDPOINTS         = 5000
+MAX_REFLECTION_RESULTS = 500
 
 
 # ---------------------------------------------------------------------------
@@ -145,4 +152,5 @@ def clear_all() -> None:
     host_stacks.clear()
     blind_probes.clear()
     harvested_endpoints.clear()
+    reflection_results.clear()
     modules.update({k: (k in ("logger", "rule_engine", "js_analysis")) for k in modules})

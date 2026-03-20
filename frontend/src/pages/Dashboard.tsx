@@ -153,10 +153,10 @@ export default function Dashboard({
               {recentHosts.map(host => {
                 const inScope = scope.some(s => host.includes(s) || s.includes(host))
                 return (
-                  <li key={host} className="flex items-center gap-2 text-sm">
+                  <li key={host} className="flex items-center gap-2 text-sm min-w-0">
                     <span className={`w-2 h-2 rounded-full shrink-0 ${inScope ? 'bg-success' : 'bg-muted'}`} />
-                    <span className="font-mono text-gray-300">{host}</span>
-                    {inScope && <span className="text-xs text-success ml-auto">in scope</span>}
+                    <span className="font-mono text-gray-300 truncate min-w-0" title={host}>{host}</span>
+                    {inScope && <span className="text-xs text-success ml-auto shrink-0">in scope</span>}
                   </li>
                 )
               })}

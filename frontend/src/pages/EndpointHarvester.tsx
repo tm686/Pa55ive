@@ -1,7 +1,8 @@
 import React, { useState, useMemo } from 'react'
 import type { HarvestedEndpoint } from '../types'
 import { MethodBadge } from '../components/Badge'
-import { Copy, Check } from 'lucide-react'
+import { Copy, Check, Send } from 'lucide-react'
+import { api } from '../hooks/useApi'
 
 // ── Tag styling ─────────────────────────────────────────────────────────────
 
@@ -45,6 +46,50 @@ function CopyChip({ text }: { text: string }) {
     >
       {copied ? <Check size={10} /> : <Copy size={10} />}
       <span className="max-w-[180px] truncate">{text}</span>
+    </button>
+  )
+}
+
+// ── Repeater button ──────────────────────────────────────────────────────────
+
+function EndpointRepeaterBtn({ ep }: { ep: HarvestedEndpoint }) {
+  const [btnState, setBtnState] = useState<'idle' | 'sending' | 'ok' | 'err'>('idle')
+  const send = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    setBtnState('sending')
+    try {
+      const isHttps = true // endpoints are virtually always HTTPS; adjust if needed
+      const url     = `${isHttps ? 'https' : 'http'}://${ep.host}${ep.path}`
+      await api.post('/queue/repeater', {
+        host:    ep.host,
+        port:    isHttps ? 443 : 80,
+        https:   isHttps,
+        method:  ep.method,
+        url,
+        path:    ep.path,
+        headers: { Host: ep.host },
+        body:    '',
+      })
+      setBtnState('ok')
+      setTimeout(() => setBtnState('idle'), 2000)
+    } catch {
+      setBtnState('err')
+      setTimeout(() => setBtnState('idle'), 2000)
+    }
+  }
+  return (
+    <button
+      onClick={send}
+      disabled={btnState === 'sending'}
+      title="Send to Burp Repeater"
+      className={`flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border transition-colors ${
+        btnState === 'ok'  ? 'border-green-700 text-green-400 bg-green-900/20' :
+        btnState === 'err' ? 'border-red-700 text-red-400 bg-red-900/20' :
+        'border-indigo-800 text-indigo-400 bg-indigo-900/20 hover:bg-indigo-900/40'
+      }`}
+    >
+      <Send size={10} />
+      <span>{btnState === 'ok' ? '✓' : btnState === 'err' ? '!' : 'Repeater'}</span>
     </button>
   )
 }
@@ -135,6 +180,7 @@ export default function EndpointHarvester({ endpoints }: Props) {
               <th className="th">Tags</th>
               <th className="th">Alt Versions</th>
               <th className="th w-24">Last Seen</th>
+              <th className="th w-24">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border/30">
@@ -143,7 +189,7 @@ export default function EndpointHarvester({ endpoints }: Props) {
                 <td className="td"><MethodBadge method={ep.method} /></td>
 
                 <td className="td font-mono text-gray-200 max-w-[320px]">
-                  <span className="truncate block">{ep.path}</span>
+                  <span className="truncate block" title={ep.path}>{ep.path}</span>
                   {ep.introspection && (
                     <span className="text-[10px] text-red-400 border border-red-700 bg-red-900/20 px-1.5 py-0.5 rounded ml-0">
                       Introspection Enabled
@@ -183,12 +229,19 @@ export default function EndpointHarvester({ endpoints }: Props) {
                     ? new Date(ep.last_seen).toLocaleTimeString()
                     : '—'}
                 </td>
+
+                <td className="td">
+                  <div className="flex items-center gap-1">
+                    <CopyChip text={`https://${ep.host}${ep.path}`} />
+                    <EndpointRepeaterBtn ep={ep} />
+                  </div>
+                </td>
               </tr>
             ))}
 
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={7} className="text-center text-muted py-16 text-sm">
+                <td colSpan={8} className="text-center text-muted py-16 text-sm">
                   {endpoints.length === 0
                     ? 'No interesting endpoints seen yet. Browse a target through Burp.'
                     : 'No endpoints match your filters.'}

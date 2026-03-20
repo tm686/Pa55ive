@@ -98,9 +98,13 @@ const CUSTOM_VARS: Array<{ prop: string; label: string }> = [
   { prop: '--color-muted',   label: 'Muted text'  },
 ]
 
-export default function SettingsPage() {
+interface SettingsPageProps {
+  scope:         string[]
+  onScopeChange: (scope: string[]) => void
+}
+
+export default function SettingsPage({ scope, onScopeChange }: SettingsPageProps) {
   const [modules,   setModules]   = useState<Partial<ModuleMap>>({})
-  const [scope,     setScope]     = useState<string[]>([])
   const [newHost,   setNewHost]   = useState('')
   const [saving,    setSaving]    = useState(false)
   const [scopeErr,  setScopeErr]  = useState('')
@@ -109,7 +113,6 @@ export default function SettingsPage() {
 
   useEffect(() => {
     api.getModules().then((r: any) => setModules(r.modules ?? {}))
-    api.getScope().then((r: any)   => setScope(r.scope   ?? []))
   }, [])
 
   const handleModuleToggle = async (name: keyof ModuleMap, val: boolean) => {
@@ -129,7 +132,7 @@ export default function SettingsPage() {
     setScopeErr('')
     try {
       const r: any = await api.addScope(host)
-      setScope(r.scope ?? [])
+      onScopeChange(r.scope ?? [])
       setNewHost('')
     } catch (e: any) {
       setScopeErr(e.message)
@@ -138,7 +141,7 @@ export default function SettingsPage() {
 
   const handleRemoveScope = async (host: string) => {
     const r: any = await api.removeScope(host)
-    setScope(r.scope ?? [])
+    onScopeChange(r.scope ?? [])
   }
 
   return (

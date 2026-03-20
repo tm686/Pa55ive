@@ -106,7 +106,7 @@ function ProxyTable({ traffic, scope }: { traffic: TrafficEntry[]; scope: string
                   <td className="td"><MethodBadge method={entry.method} /></td>
                   <td className="td"><StatusBadge status={entry.status} /></td>
                   <td className={`td font-mono max-w-[180px] truncate ${inScope ? 'text-gray-200' : 'text-gray-500'}`}>{entry.host}</td>
-                  <td className="td font-mono text-gray-400 max-w-[320px] truncate">{entry.path}</td>
+                  <td className="td font-mono text-gray-400 max-w-[320px] truncate" title={entry.url}>{entry.path}</td>
                   <td className="td text-muted truncate max-w-[140px]">{entry.content_type.split(';')[0]}</td>
                   <td className="td text-muted font-mono">
                     {entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString() : '—'}

@@ -2,7 +2,7 @@ import React from 'react'
 import { NavLink } from 'react-router-dom'
 import {
   Activity, Shield, Database, FileCode2, Code2, Search,
-  Cpu, Settings, Download, Radio, Layers, GitBranch,
+  Cpu, Settings, Download, Radio, Layers, GitBranch, ScanLine,
 } from 'lucide-react'
 
 interface NavItem {
@@ -39,6 +39,7 @@ export default function Sidebar({
     { to: '/params',     icon: <Search size={16} />,     label: 'Param Miner', badgeProp: 'params'   },
     { to: '/stacks',     icon: <Layers size={16} />,     label: 'Stack Advisor' },
     { to: '/endpoints',  icon: <GitBranch size={16} />,  label: 'Endpoints'    },
+    { to: '/reflection', icon: <ScanLine size={16} />,   label: 'Reflection'   },
     { to: '/ai',         icon: <Cpu size={16} />,        label: 'AI Analysis' },
     { to: '/settings',   icon: <Settings size={16} />,   label: 'Settings'    },
   ]

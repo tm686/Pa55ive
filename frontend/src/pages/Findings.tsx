@@ -1,8 +1,164 @@
 import React, { useState, useMemo, useCallback } from 'react'
-import type { Finding, TrafficEntry } from '../types'
+import { useNavigate } from 'react-router-dom'
+import type { Finding, TrafficEntry, AttackTestResult } from '../types'
 import { ConfidenceBadge } from '../components/Badge'
-import { ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react'
+import { ChevronDown, ChevronRight, AlertTriangle, Copy, Check, Send, ScanLine, FlaskConical, ExternalLink } from 'lucide-react'
 import { api } from '../hooks/useApi'
+
+// ── Shared action buttons ────────────────────────────────────────────────────
+
+function CopyUrlBtn({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false)
+  const copy = (e: React.MouseEvent) => {
+    e.stopPropagation()
+    navigator.clipboard.writeText(url).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  }
+  return (
+    <button
+      onClick={copy}
+      title={`Copy URL: ${url}`}
+      className={`shrink-0 flex items-center gap-1 text-xs px-2 py-1 rounded border transition-colors ${
+        copied
+          ? 'border-green-700 text-green-400 bg-green-900/20'
+          : 'border-border text-muted hover:border-cyan-700 hover:text-cyan-400'
+      }`}
+    >
+      {copied ? <Check size={11} /> : <Copy size={11} />}
+    </button>
+  )
+}
+
+function RepeaterBtn({ entry }: { entry: TrafficEntry }) {
+  const [state, setState] = useState<'idle' | 'sending' | 'ok' | 'err'>('idle')
+  const send = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    setState('sending')
+    try {
+      const isHttps = entry.url.startsWith('https')
+      const urlObj  = (() => { try { return new URL(entry.url) } catch { return null } })()
+      const port    = urlObj ? (Number(urlObj.port) || (isHttps ? 443 : 80)) : (isHttps ? 443 : 80)
+      await api.post('/queue/repeater', {
+        host: entry.host, port, https: isHttps,
+        method: entry.method, url: entry.url, path: entry.path,
+        headers: entry.request_headers, body: entry.request_body ?? '',
+      })
+      setState('ok')
+      setTimeout(() => setState('idle'), 2000)
+    } catch {
+      setState('err')
+      setTimeout(() => setState('idle'), 2000)
+    }
+  }
+  return (
+    <button
+      onClick={send}
+      disabled={state === 'sending'}
+      title="Send to Burp Repeater"
+      className={`shrink-0 flex items-center gap-1 text-xs px-2 py-1 rounded border transition-colors ${
+        state === 'ok'  ? 'border-green-700 text-green-400 bg-green-900/20' :
+        state === 'err' ? 'border-red-700 text-red-400 bg-red-900/20' :
+        'border-border text-muted hover:border-accent hover:text-accent'
+      }`}
+    >
+      <Send size={11} />
+      <span>{state === 'ok' ? '✓' : state === 'err' ? '!' : ''}</span>
+    </button>
+  )
+}
+
+// ── Attack test results panel ────────────────────────────────────────────────
+
+const PROBE_TYPE_STYLE: Record<string, string> = {
+  xss:           'bg-orange-900/30 text-orange-300 border-orange-700',
+  ssti:          'bg-red-900/30 text-red-300 border-red-700',
+  sqli:          'bg-purple-900/30 text-purple-300 border-purple-700',
+  cors:          'bg-blue-900/30 text-blue-300 border-blue-700',
+  ssrf:          'bg-yellow-900/30 text-yellow-300 border-yellow-700',
+  open_redirect: 'bg-cyan-900/30 text-cyan-300 border-cyan-700',
+  generic:       'bg-surface text-muted border-border',
+  baseline:      'bg-surface text-muted border-border',
+}
+
+function AttackTestPanel({ probes }: { probes: AttackTestResult[] }) {
+  const [expandedIdx, setExpandedIdx] = useState<number | null>(null)
+  const hits = probes.filter(p => p.hit).length
+
+  return (
+    <div className="space-y-2">
+      {hits > 0 && (
+        <div className="flex items-center gap-2 bg-red-900/30 border border-red-700/60 rounded px-3 py-2 text-xs text-red-300">
+          <AlertTriangle size={12} className="shrink-0" />
+          {hits} potential hit{hits !== 1 ? 's' : ''} — review responses carefully
+        </div>
+      )}
+      <div className="flex items-center gap-2 text-xs text-muted">
+        <ExternalLink size={11} />
+        Full request/response available in{' '}
+        <span className="text-accent font-medium">Traffic Log → Scan Requests</span>
+      </div>
+      <table className="w-full text-xs border-collapse">
+        <thead>
+          <tr className="text-left text-muted border-b border-border/40">
+            <th className="py-1 pr-3 w-5" />
+            <th className="py-1 pr-3">Payload</th>
+            <th className="py-1 pr-3 w-20">Type</th>
+            <th className="py-1 pr-3 w-16">Status</th>
+            <th className="py-1 pr-3 w-16">Size</th>
+            <th className="py-1 pr-3 w-14">Time</th>
+            <th className="py-1 w-8">Hit</th>
+          </tr>
+        </thead>
+        <tbody>
+          {probes.map((p, i) => (
+            <React.Fragment key={i}>
+              <tr
+                onClick={() => setExpandedIdx(expandedIdx === i ? null : i)}
+                className={`border-b border-border/20 cursor-pointer hover:bg-surface/60 ${p.hit ? 'bg-red-900/15' : ''}`}
+              >
+                <td className="py-1 pr-2 text-muted">
+                  {expandedIdx === i ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+                </td>
+                <td className="py-1 pr-3 font-mono text-gray-300 max-w-[200px] truncate" title={p.payload}>
+                  {p.payload}
+                </td>
+                <td className="py-1 pr-3">
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded border font-mono ${PROBE_TYPE_STYLE[p.probe_type] ?? PROBE_TYPE_STYLE.generic}`}>
+                    {p.probe_type}
+                  </span>
+                </td>
+                <td className={`py-1 pr-3 font-mono ${
+                  p.status === null ? 'text-muted' :
+                  p.status < 300    ? 'text-green-400' :
+                  p.status < 400    ? 'text-yellow-400' : 'text-red-400'
+                }`}>{p.status ?? '—'}</td>
+                <td className="py-1 pr-3 text-muted font-mono">{p.response_size > 0 ? p.response_size : '—'}</td>
+                <td className="py-1 pr-3 text-muted font-mono">{p.response_ms}ms</td>
+                <td className="py-1 text-center">
+                  {p.hit
+                    ? <span className="text-red-400 font-bold">●</span>
+                    : <span className="text-muted">○</span>
+                  }
+                </td>
+              </tr>
+              {expandedIdx === i && p.response_snippet && (
+                <tr className="border-b border-border/20 bg-black/20">
+                  <td colSpan={7} className="px-2 py-2">
+                    <pre className="text-[10px] font-mono text-gray-300 whitespace-pre-wrap break-all bg-black/30 rounded p-2 max-h-32 overflow-auto">
+                      {p.response_snippet}
+                    </pre>
+                  </td>
+                </tr>
+              )}
+            </React.Fragment>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
 
 // ── XSS detail panel ────────────────────────────────────────────────────────
 
@@ -165,15 +321,28 @@ const INFO_DISCLOSURE_ATTACKS = new Set([
   'OAuth Missing State Parameter',
 ])
 
+// XSS-type attacks that benefit from reflection probing
+const XSS_ATTACK_NAMES = new Set([
+  'XSS', 'Cross-Site Scripting', 'Reflected XSS', 'Stored XSS', 'DOM XSS',
+])
+
 export default function Findings({ findings, traffic }: Props) {
-  const [expanded,  setExpanded]  = useState<string | null>(null)
-  const [filter,    setFilter]    = useState('')
-  const [conf,      setConf]      = useState('')
+  const navigate = useNavigate()
+
+  const [expanded,   setExpanded]   = useState<string | null>(null)
+  const [filter,     setFilter]     = useState('')
+  const [conf,       setConf]       = useState('')
   const [hostFilter, setHostFilter] = useState('')
-  const [hideFP,    setHideFP]    = useState(true)
-  const [infoOnly,  setInfoOnly]  = useState(false)
+  const [hideFP,     setHideFP]     = useState(true)
+  const [infoOnly,   setInfoOnly]   = useState(false)
   // Local FP overrides so UI updates immediately without waiting for a reload
   const [fpOverride, setFpOverride] = useState<Record<string, boolean>>({})
+  // Per-finding test results (attack_tester responses)
+  const [testResults,  setTestResults]  = useState<Record<string, AttackTestResult[]>>({})
+  const [testLoading,  setTestLoading]  = useState<Record<string, boolean>>({})
+  // Bulk reflection probe
+  const [bulkProbing,  setBulkProbing]  = useState(false)
+  const [bulkMsg,      setBulkMsg]      = useState('')
 
   const trafficMap = useMemo(() => {
     const m: Record<string, TrafficEntry> = {}
@@ -225,7 +394,56 @@ export default function Findings({ findings, traffic }: Props) {
     }
   }, [])
 
-  const fpCount  = findings.filter(f => f.false_positive || fpOverride[f.id]).length
+  const fpCount = findings.filter(f => f.false_positive || fpOverride[f.id]).length
+
+  // ── Test recommendations for a single finding ─────────────────────────────
+  const testFinding = useCallback(async (findingId: string) => {
+    setTestLoading(prev => ({ ...prev, [findingId]: true }))
+    try {
+      const r = await api.post(`/findings/${findingId}/test-attack`, {}) as {
+        probes: AttackTestResult[]
+        hits:   number
+      }
+      setTestResults(prev => ({ ...prev, [findingId]: r.probes ?? [] }))
+    } catch {
+      setTestResults(prev => ({ ...prev, [findingId]: [] }))
+    } finally {
+      setTestLoading(prev => ({ ...prev, [findingId]: false }))
+    }
+  }, [])
+
+  // ── Bulk reflection probe for all XSS findings ────────────────────────────
+  const probeReflections = useCallback(async () => {
+    const xssTrafficIds = [
+      ...new Set(
+        findings
+          .filter(f => XSS_ATTACK_NAMES.has(f.attack) || f.attack.toLowerCase().includes('xss'))
+          .map(f => f.traffic_id)
+          .filter(Boolean)
+      ),
+    ]
+    if (xssTrafficIds.length === 0) return
+
+    setBulkProbing(true)
+    setBulkMsg('')
+    try {
+      const r = await api.post('/reflection/bulk-probe', { traffic_ids: xssTrafficIds }) as {
+        probed: number; reflected: number
+      }
+      setBulkMsg(`Probed ${r.probed} request${r.probed !== 1 ? 's' : ''} · ${r.reflected} reflected params found`)
+    } catch {
+      setBulkMsg('Probe failed — is the backend running?')
+    } finally {
+      setBulkProbing(false)
+    }
+  }, [findings])
+
+  // Count unique XSS traffic entries for the button label
+  const xssCount = useMemo(() => new Set(
+    findings
+      .filter(f => XSS_ATTACK_NAMES.has(f.attack) || f.attack.toLowerCase().includes('xss'))
+      .map(f => f.traffic_id)
+  ).size, [findings])
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -253,6 +471,30 @@ export default function Findings({ findings, traffic }: Props) {
         >
           Info Disclosure
         </button>
+        {xssCount > 0 && (
+          <button
+            onClick={probeReflections}
+            disabled={bulkProbing}
+            title={`Run reflection probe on ${xssCount} XSS finding URL${xssCount !== 1 ? 's' : ''}`}
+            className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded border border-cyan-700 text-cyan-400 bg-cyan-900/20 hover:bg-cyan-900/40 transition-colors disabled:opacity-50"
+          >
+            <ScanLine size={11} className={bulkProbing ? 'animate-pulse' : ''} />
+            {bulkProbing ? 'Probing…' : `Probe XSS (${xssCount})`}
+          </button>
+        )}
+        {bulkMsg && (
+          <span className="text-xs text-muted flex items-center gap-1">
+            {bulkMsg}
+            {!bulkMsg.includes('failed') && (
+              <button
+                onClick={() => navigate('/reflection')}
+                className="text-accent hover:underline ml-1 flex items-center gap-0.5"
+              >
+                View <ExternalLink size={10} />
+              </button>
+            )}
+          </span>
+        )}
         <label className="flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none">
           <input type="checkbox" checked={hideFP} onChange={e => setHideFP(e.target.checked)}
                  className="accent-accent" />
@@ -302,25 +544,49 @@ export default function Findings({ findings, traffic }: Props) {
                   </div>
                   <p className="text-xs text-muted mt-0.5 truncate">{f.reason}</p>
                   {entry && (
-                    <p className="text-xs text-gray-500 font-mono truncate mt-0.5">
+                    <p className="text-xs text-gray-500 font-mono truncate mt-0.5"
+                       title={entry.url}>
                       {entry.method} {entry.url}
                     </p>
                   )}
                 </div>
 
-                {/* FP toggle button */}
-                <button
-                  onClick={() => markFP(f.id, !isFP)}
-                  title={isFP ? 'Unmark false positive' : 'Mark as false positive'}
-                  className={`shrink-0 text-xs px-2 py-1 rounded border transition-colors ${
-                    isFP
-                      ? 'border-amber-700 text-amber-400 bg-amber-900/20 hover:bg-amber-900/40'
-                      : 'border-border text-muted hover:border-amber-700 hover:text-amber-400'
-                  }`}
-                >
-                  <AlertTriangle size={11} className="inline mr-0.5" />
-                  {isFP ? 'FP ✓' : 'FP'}
-                </button>
+                {/* Action buttons */}
+                <div className="flex items-center gap-1 shrink-0">
+                  {(entry?.url ?? f.url) && (
+                    <CopyUrlBtn url={entry?.url ?? f.url!} />
+                  )}
+                  {entry && <RepeaterBtn entry={entry} />}
+                  {entry && (
+                    <button
+                      onClick={e => { e.stopPropagation(); testFinding(f.id) }}
+                      disabled={testLoading[f.id]}
+                      title="Test recommended attack payloads"
+                      className={`shrink-0 flex items-center gap-1 text-xs px-2 py-1 rounded border transition-colors ${
+                        testResults[f.id]?.some(r => r.hit)
+                          ? 'border-red-700 text-red-400 bg-red-900/20'
+                          : testResults[f.id]
+                          ? 'border-green-700 text-green-400 bg-green-900/10'
+                          : 'border-border text-muted hover:border-indigo-700 hover:text-indigo-400'
+                      }`}
+                    >
+                      <FlaskConical size={11} />
+                      {testLoading[f.id] ? '…' : testResults[f.id]?.some(r => r.hit) ? '!' : ''}
+                    </button>
+                  )}
+                  <button
+                    onClick={() => markFP(f.id, !isFP)}
+                    title={isFP ? 'Unmark false positive' : 'Mark as false positive'}
+                    className={`shrink-0 text-xs px-2 py-1 rounded border transition-colors ${
+                      isFP
+                        ? 'border-amber-700 text-amber-400 bg-amber-900/20 hover:bg-amber-900/40'
+                        : 'border-border text-muted hover:border-amber-700 hover:text-amber-400'
+                    }`}
+                  >
+                    <AlertTriangle size={11} className="inline mr-0.5" />
+                    {isFP ? 'FP ✓' : 'FP'}
+                  </button>
+                </div>
               </div>
 
               {open && (
@@ -346,6 +612,33 @@ export default function Findings({ findings, traffic }: Props) {
                       </div>
                     </div>
                   )}
+                  {/* Test recommendations results */}
+                  {testLoading[f.id] && (
+                    <div>
+                      <p className="text-xs text-muted uppercase mb-1">Test Results</p>
+                      <p className="text-xs text-muted animate-pulse">Firing attack payloads…</p>
+                    </div>
+                  )}
+                  {testResults[f.id] && testResults[f.id].length > 0 && (
+                    <div>
+                      <p className="text-xs text-muted uppercase mb-1">
+                        Test Results
+                        {testResults[f.id].some(r => r.hit) && (
+                          <span className="ml-2 text-red-400 normal-case font-normal">
+                            ● {testResults[f.id].filter(r => r.hit).length} potential hit{testResults[f.id].filter(r => r.hit).length !== 1 ? 's' : ''}
+                          </span>
+                        )}
+                      </p>
+                      <AttackTestPanel probes={testResults[f.id]} />
+                    </div>
+                  )}
+                  {testResults[f.id] && testResults[f.id].length === 0 && !testLoading[f.id] && (
+                    <div>
+                      <p className="text-xs text-muted uppercase mb-1">Test Results</p>
+                      <p className="text-xs text-muted">No injectable parameters found for this request.</p>
+                    </div>
+                  )}
+
                   {/* Show all traffic entries if there are duplicates */}
                   {count > 1 && (
                     <div>

@@ -3,7 +3,7 @@ import { Routes, Route } from 'react-router-dom'
 import Sidebar from './Sidebar'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { api } from '../hooks/useApi'
-import type { WSEvent, TrafficEntry, Finding, SQLiResult, JSFinding, ParamResult, AIResult, DOMFinding, ScanRequest, HostStack, BlindProbe, HarvestedEndpoint } from '../types'
+import type { WSEvent, TrafficEntry, Finding, SQLiResult, JSFinding, ParamResult, AIResult, DOMFinding, ScanRequest, HostStack, BlindProbe, HarvestedEndpoint, ReflectionResult } from '../types'
 
 // Pages
 import Dashboard    from '../pages/Dashboard'
@@ -17,6 +17,7 @@ import AIAnalysis   from '../pages/AIAnalysis'
 import SettingsPage  from '../pages/Settings'
 import StackAdvisor       from '../pages/StackAdvisor'
 import EndpointHarvester  from '../pages/EndpointHarvester'
+import ReflectionProber   from '../pages/ReflectionProber'
 
 /**
  * Layout holds all real-time state in one place so that live WebSocket
@@ -45,7 +46,10 @@ export default function Layout() {
   const [stackData,        setStackData]        = useState<Record<string, HostStack>>({})
   const [blindProbes,      setBlindProbes]      = useState<BlindProbe[]>([])
   const [blindProbeActive, setBlindProbeActive] = useState(false)
-  const [harvestedEndpoints, setHarvestedEndpoints] = useState<HarvestedEndpoint[]>([])
+  const [harvestedEndpoints,   setHarvestedEndpoints]   = useState<HarvestedEndpoint[]>([])
+  const [reflectionResults,    setReflectionResults]    = useState<ReflectionResult[]>([])
+  const [reflectionActive,     setReflectionActive]     = useState(false)
+  const [reflectionTrafficId,  setReflectionTrafficId]  = useState<string | null>(null)
 
   // Fetch scope on mount so TrafficLog can show in-scope indicators
   useEffect(() => {
@@ -63,6 +67,13 @@ export default function Layout() {
   useEffect(() => {
     api.get('/endpoints').then((r: any) => {
       if (r?.items) setHarvestedEndpoints(r.items)
+    }).catch(() => {})
+  }, [])
+
+  // Fetch existing reflection results on mount
+  useEffect(() => {
+    api.get('/reflection').then((r: any) => {
+      if (r?.items) setReflectionResults(r.items)
     }).catch(() => {})
   }, [])
 
@@ -145,12 +156,27 @@ export default function Layout() {
       case 'endpoint_harvested': {
         const item = (ev.data as { item: HarvestedEndpoint }).item
         setHarvestedEndpoints(prev => {
-          // If already in list (race condition), skip
           if (prev.some(e => e.id === item.id)) return prev
           return [item, ...prev].slice(0, 5000)
         })
         break
       }
+      case 'reflection_probe_start': {
+        const d = ev.data as { traffic_id: string }
+        setReflectionActive(true)
+        setReflectionTrafficId(d.traffic_id)
+        break
+      }
+      case 'reflection_probe_done': {
+        setReflectionActive(false)
+        break
+      }
+      case 'xss_probe_start':
+        setReflectionActive(true)
+        break
+      case 'xss_probe_done':
+        setReflectionActive(false)
+        break
     }
   }, [])
 
@@ -187,8 +213,16 @@ export default function Layout() {
           <Route path="/params"  element={<ParamMiner   paramResults={paramResults} traffic={traffic} scanStatus={paramScanStatus} />} />
           <Route path="/ai"      element={<AIAnalysis   aiResults={aiResults} traffic={traffic} />} />
           <Route path="/stacks"     element={<StackAdvisor stackData={stackData} />} />
-          <Route path="/endpoints"  element={<EndpointHarvester endpoints={harvestedEndpoints} />} />
-          <Route path="/settings"   element={<SettingsPage />} />
+          <Route path="/endpoints"   element={<EndpointHarvester endpoints={harvestedEndpoints} />} />
+          <Route path="/reflection"  element={
+            <ReflectionProber
+              reflectionResults={reflectionResults}
+              traffic={traffic}
+              probeActive={reflectionActive}
+              activeTrafficId={reflectionTrafficId}
+            />
+          } />
+          <Route path="/settings"   element={<SettingsPage scope={scope} onScopeChange={setScope} />} />
         </Routes>
       </main>
     </div>

@@ -205,6 +205,63 @@ export interface MethodSwitchResult {
   interesting:  boolean
 }
 
+export interface AttackTestResult {
+  id:               string
+  traffic_id:       string
+  finding_id:       string
+  module:           string
+  method:           string
+  url:              string
+  param:            string
+  payload:          string
+  probe_type:       'xss' | 'ssti' | 'sqli' | 'cors' | 'ssrf' | 'open_redirect' | 'generic' | 'baseline'
+  status:           number | null
+  response_ms:      number
+  response_size:    number
+  response_snippet: string
+  hit:              boolean
+  timestamp:        string
+}
+
+export interface ReflectedParam {
+  param:            string
+  location:         'url_param' | 'body_param' | 'json_field' | 'header' | 'cookie'
+  original_value:   string
+  canary:           string
+  reflected:        boolean
+  context:          'html_body' | 'js_context' | 'attribute' | 'url_attribute' | 'not_reflected'
+  redirect_chain:   string[]
+  final_url:        string
+  status:           number | null
+  response_snippet: string
+}
+
+export interface XssProbeResult {
+  param:            string
+  location:         string
+  payload:          string
+  payload_type:     'xss' | 'ssti'
+  engine:           string | null
+  reflected:        boolean
+  hit:              boolean
+  status:           number | null
+  response_ms:      number
+  response_snippet: string
+}
+
+export interface ReflectionResult {
+  id:             string
+  traffic_id:     string
+  url:            string
+  host:           string
+  method:         string
+  timestamp:      string
+  params:         ReflectedParam[]
+  reflected_count: number
+  xss_probes:     XssProbeResult[]
+  xss_probe_done: boolean
+}
+
 // WebSocket event shape
 export interface WSEvent<T = unknown> {
   type: string

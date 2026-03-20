@@ -126,12 +126,18 @@ SINKS: list[SinkRule] = [
     SinkRule("setTimeout str",      re.compile(r'setTimeout\s*\(\s*[\'"`]',       re.I), "Code Execution",    35, True),
     SinkRule("setInterval str",     re.compile(r'setInterval\s*\(\s*[\'"`]',      re.I), "Code Execution",    35, True),
     SinkRule("execScript",          re.compile(r'\bexecScript\s*\(',              re.I), "Code Execution",    45, True),
-    # Open redirect
-    SinkRule("location.href =",     re.compile(r'location\.href\s*=(?!=)',        re.I), "Open Redirect",     30, True),
-    SinkRule("location.replace",    re.compile(r'location\.replace\s*\(',         re.I), "Open Redirect",     30, True),
-    SinkRule("location.assign",     re.compile(r'location\.assign\s*\(',          re.I), "Open Redirect",     30, True),
-    SinkRule("window.open",         re.compile(r'window\.open\s*\(',              re.I), "Open Redirect",     25, True),
-    SinkRule("navigate",            re.compile(r'\bnavigate\s*\(\s*[^\'"`\n]*(?:location|url|href|path)', re.I), "Open Redirect", 22, False),
+    # Open redirect — window.location forms (most commonly missed by researchers)
+    SinkRule("window.location =",      re.compile(r'window\.location\s*=(?!=)',         re.I), "Open Redirect",  35, True),
+    SinkRule("window.location.href =", re.compile(r'window\.location\.href\s*=(?!=)',   re.I), "Open Redirect",  35, True),
+    SinkRule("location.href =",        re.compile(r'(?<!window\.)location\.href\s*=(?!=)', re.I), "Open Redirect", 30, True),
+    SinkRule("location.replace",       re.compile(r'location\.replace\s*\(',            re.I), "Open Redirect",  30, True),
+    SinkRule("location.assign",        re.compile(r'location\.assign\s*\(',             re.I), "Open Redirect",  30, True),
+    SinkRule("window.open",            re.compile(r'window\.open\s*\(',                 re.I), "Open Redirect",  25, True),
+    SinkRule("navigate",               re.compile(r'\bnavigate\s*\(\s*[^\'"`\n]*(?:location|url|href|path)', re.I), "Open Redirect", 22, False),
+    # DOM manipulation via history API
+    SinkRule("history.pushState",      re.compile(r'history\.(?:pushState|replaceState)\s*\(', re.I), "DOM Manipulation", 20, False),
+    # Cross-origin domain relaxation
+    SinkRule("document.domain =",      re.compile(r'document\.domain\s*=(?!=)',         re.I), "Domain Relaxation", 40, True),
     # Script/resource injection
     SinkRule("script.src =",        re.compile(r'\bscript\.src\s*=(?!=)',          re.I), "Script Injection",  38, True),
     SinkRule("iframe.src =",        re.compile(r'\biframe\.src\s*=(?!=)',          re.I), "Iframe Injection",  30, True),
@@ -381,6 +387,9 @@ class Score:
     INTERNAL_IP           = 25
     GRAPHQL_OP            = 22
 
+    # Unvalidated redirect bonus (tainted sink with no URL validation guard)
+    UNVALIDATED_REDIRECT  = 15
+
     # Penalties
     THIRD_PARTY           = -20
     DYNAMIC_ENDPOINT      = -6
@@ -452,6 +461,29 @@ def _is_tainted_nearby(context: str) -> bool:
     ]
     combined = "|".join(source_patterns)
     return bool(re.search(combined, context, re.I))
+
+
+_URL_VALIDATION_RE = re.compile(
+    r'startsWith\s*\(\s*[\'"]/'                    # startsWith('/') — relative-only guard
+    r'|startsWith\s*\(\s*[\'"]https?://'           # startsWith('https://') — absolute guard
+    r'|new\s+URL\s*\('                             # new URL(input) — parse + validate
+    r'|encodeURIComponent\s*\('                    # encoding as mitigation
+    r'|allowedOrigins?|allowList|whitelist|ALLOWED_ORIGINS?'  # explicit allowlist
+    r'|indexOf\s*\(\s*[\'"]://[\'"].*===?\s*-1'   # checking for scheme absence
+    r'|\.match\s*\(\s*/\^https?:'                  # regex validation
+    r'|isValidUrl|validateUrl|isSafeUrl|sanitizeUrl|safeRedirect'  # custom validators
+    r'|/\^https?:\\/'                              # regex literal for scheme check
+    r'|\.test\s*\([^)]*(?:url|href|redirect)',     # .test() on url variable
+    re.I,
+)
+
+
+def _has_url_validation(context: str) -> bool:
+    """
+    Return True if there is evidence of URL validation near a redirect sink.
+    Presence of validation guards significantly reduces exploitability.
+    """
+    return bool(_URL_VALIDATION_RE.search(context))
 
 
 def _has_auth_header_nearby(context: str) -> bool:
@@ -708,17 +740,32 @@ def analyze_js(js_content: str, source_url: str, traffic_id: str,
             context = _context_window(lines, line)
             tainted = _is_tainted_nearby(context)
 
+            # Detect the specific high-value case: redirect sink + taint + no validation
+            # This is the Synack pattern: window.location set from user input without guards
+            is_redirect_sink       = rule.attack == "Open Redirect"
+            unvalidated_redirect   = is_redirect_sink and tainted and not _has_url_validation(context)
+
             base = Score.BASE + rule.base_score
             if tainted:
                 base += Score.USER_INPUT_TO_SINK
+                if unvalidated_redirect:
+                    base += Score.UNVALIDATED_REDIRECT
             else:
                 base += Score.STATIC_SINK
+
+            attack = "Unvalidated DOM Redirect" if unvalidated_redirect else rule.attack
+            desc = (
+                f"{rule.name} receives tainted input with no URL validation — "
+                "attacker can redirect to phishing page or steal session tokens via URL fragment"
+                if unvalidated_redirect
+                else f"Dangerous sink: {rule.name}"
+            )
 
             _emit({
                 "type":        "sink",
                 "name":        rule.name,
-                "attack":      rule.attack,
-                "description": f"Dangerous sink: {rule.name}",
+                "attack":      attack,
+                "description": desc,
                 "tainted":     tainted,
                 "match":       _match_str(m),
                 "line":        line,

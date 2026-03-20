@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
-import { X, Send, Crosshair, RefreshCw } from 'lucide-react'
-import type { TrafficEntry, MethodSwitchResult } from '../types'
+import { X, Send, Crosshair, RefreshCw, ScanLine } from 'lucide-react'
+import type { TrafficEntry, MethodSwitchResult, ReflectedParam } from '../types'
 import { MethodBadge, StatusBadge } from './Badge'
 import { api } from '../hooks/useApi'
 
@@ -18,6 +18,9 @@ export default function RequestDetail({ entry, onClose }: Props) {
   const [switchLoading,   setSwitchLoading]   = useState(false)
   const [switchResults,   setSwitchResults]   = useState<MethodSwitchResult[] | null>(null)
   const [switchOpen,      setSwitchOpen]      = useState(false)
+  const [reflectLoading,  setReflectLoading]  = useState(false)
+  const [reflectParams,   setReflectParams]   = useState<ReflectedParam[] | null>(null)
+  const [reflectOpen,     setReflectOpen]     = useState(false)
 
   const sendTo = async (dest: 'repeater' | 'intruder') => {
     setSending(dest)
@@ -60,6 +63,22 @@ export default function RequestDetail({ entry, onClose }: Props) {
     }
   }
 
+  const runReflect = async () => {
+    setReflectLoading(true)
+    setReflectParams(null)
+    setReflectOpen(true)
+    try {
+      const r = await api.post('/reflection/probe', { traffic_id: entry.id }) as {
+        params: ReflectedParam[]; reflected_count: number
+      }
+      setReflectParams(r.params ?? [])
+    } catch {
+      setReflectParams([])
+    } finally {
+      setReflectLoading(false)
+    }
+  }
+
   return (
     <div className="flex flex-col h-full bg-panel border-l border-border">
       {/* Header */}
@@ -99,6 +118,14 @@ export default function RequestDetail({ entry, onClose }: Props) {
         >
           <RefreshCw size={11} className={switchLoading ? 'animate-spin' : ''} />
           {switchLoading ? 'Switching…' : 'Method Switch'}
+        </button>
+        <button
+          onClick={runReflect}
+          disabled={reflectLoading}
+          className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded border border-cyan-700 text-cyan-400 bg-cyan-900/20 hover:bg-cyan-900/40 transition-colors disabled:opacity-50"
+        >
+          <ScanLine size={11} className={reflectLoading ? 'animate-pulse' : ''} />
+          {reflectLoading ? 'Probing…' : 'Reflect'}
         </button>
         {sentMsg && (
           <span className={`text-xs ml-1 ${sentMsg.includes('✓') ? 'text-green-400' : 'text-red-400'}`}>
@@ -164,6 +191,71 @@ export default function RequestDetail({ entry, onClose }: Props) {
             </table>
           ) : switchResults !== null ? (
             <div className="px-4 pb-3 text-xs text-muted">No results returned.</div>
+          ) : null}
+        </div>
+      )}
+
+      {/* Reflection results */}
+      {reflectOpen && (
+        <div className="border-b border-border bg-surface/30">
+          <div className="flex items-center gap-2 px-4 py-2">
+            <span className="text-xs font-medium text-cyan-300">Reflection Results</span>
+            <button
+              onClick={() => setReflectOpen(false)}
+              className="ml-auto text-muted hover:text-white text-xs"
+            >✕</button>
+          </div>
+          {reflectLoading ? (
+            <div className="px-4 pb-3 text-xs text-muted">Probing parameters…</div>
+          ) : reflectParams && reflectParams.length > 0 ? (
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="text-left text-muted border-b border-border/40">
+                  <th className="px-4 py-1">Param</th>
+                  <th className="px-4 py-1">Location</th>
+                  <th className="px-4 py-1">Context</th>
+                  <th className="px-4 py-1">Redirects</th>
+                  <th className="px-4 py-1">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reflectParams.map(p => (
+                  <tr
+                    key={`${p.param}-${p.location}`}
+                    className={`border-b border-border/20 ${p.reflected ? 'bg-cyan-900/15' : ''}`}
+                  >
+                    <td className="px-4 py-1 font-mono text-gray-300">{p.param}</td>
+                    <td className="px-4 py-1 text-muted font-mono text-[10px]">{p.location}</td>
+                    <td className="px-4 py-1">
+                      {p.reflected ? (
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded border font-mono ${
+                          p.context === 'js_context'    ? 'bg-yellow-900/30 text-yellow-300 border-yellow-700' :
+                          p.context === 'attribute'     ? 'bg-blue-900/30 text-blue-300 border-blue-700' :
+                          p.context === 'url_attribute' ? 'bg-purple-900/30 text-purple-300 border-purple-700' :
+                          'bg-orange-900/30 text-orange-300 border-orange-700'
+                        }`}>
+                          {p.context.replace('_', ' ')}
+                        </span>
+                      ) : (
+                        <span className="text-muted text-[10px]">—</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-1 text-muted font-mono text-[10px]">
+                      {p.redirect_chain.length > 0 ? `${p.redirect_chain.length}` : '—'}
+                    </td>
+                    <td className={`px-4 py-1 font-mono text-[10px] ${
+                      p.status === null ? 'text-muted' :
+                      p.status < 300    ? 'text-green-400' :
+                      p.status < 400    ? 'text-yellow-400' : 'text-red-400'
+                    }`}>
+                      {p.status ?? '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : reflectParams !== null ? (
+            <div className="px-4 pb-3 text-xs text-muted">No parameters found to probe.</div>
           ) : null}
         </div>
       )}

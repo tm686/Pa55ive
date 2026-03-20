@@ -38,11 +38,35 @@ SINKS: list[tuple[str, re.Pattern, str]] = [
     ("setInterval str",  re.compile(r'setInterval\s*\(\s*[\'"]',  re.I), "Code Execution"),
     ("Function ctor",    re.compile(r'new\s+Function\s*\(',        re.I), "Code Execution"),
     ("insertAdjacentHTML", re.compile(r'insertAdjacentHTML\s*\(', re.I), "DOM XSS"),
-    ("src assignment",   re.compile(r'\.(src|href|action)\s*=',   re.I), "Open Redirect / SSRF"),
-    ("location assign",  re.compile(r'location\s*(?:\.assign\s*\(|\.replace\s*\(|\.href\s*=)', re.I), "Open Redirect"),
-    ("postMessage send", re.compile(r'\.postMessage\s*\(',         re.I), "PostMessage"),
-    ("prototype pollut", re.compile(r'__proto__\s*\[|prototype\s*\[', re.I), "Prototype Pollution"),
+    ("src assignment",        re.compile(r'\.(src|href|action)\s*=',          re.I), "Open Redirect / SSRF"),
+    ("location assign",       re.compile(r'location\s*(?:\.assign\s*\(|\.replace\s*\(|\.href\s*=)', re.I), "Open Redirect"),
+    ("window.location =",     re.compile(r'window\.location\s*=(?!=)',         re.I), "Open Redirect"),
+    ("window.location.href =",re.compile(r'window\.location\.href\s*=(?!=)',   re.I), "Open Redirect"),
+    ("document.domain =",     re.compile(r'document\.domain\s*=(?!=)',         re.I), "Domain Relaxation"),
+    ("postMessage send",      re.compile(r'\.postMessage\s*\(',                re.I), "PostMessage"),
+    ("prototype pollut",      re.compile(r'__proto__\s*\[|prototype\s*\[',    re.I), "Prototype Pollution"),
 ]
+
+# Sink names considered redirect sinks (for co-occurrence upgrade)
+_REDIRECT_SINKS = {
+    "src assignment", "location assign",
+    "window.location =", "window.location.href =",
+}
+
+# URL validation guard patterns (mirrors js_analyzer.py)
+_URL_VALIDATION_RE = re.compile(
+    r'startsWith\s*\(\s*[\'"]/'
+    r'|startsWith\s*\(\s*[\'"]https?://'
+    r'|new\s+URL\s*\('
+    r'|encodeURIComponent\s*\('
+    r'|allowedOrigins?|allowList|whitelist|ALLOWED_ORIGINS?'
+    r'|indexOf\s*\(\s*[\'"]://[\'"].*===?\s*-1'
+    r'|\.match\s*\(\s*/\^https?:'
+    r'|isValidUrl|validateUrl|isSafeUrl|sanitizeUrl|safeRedirect'
+    r'|/\^https?:\\/'
+    r'|\.test\s*\([^)]*(?:url|href|redirect)',
+    re.I,
+)
 
 # ---------------------------------------------------------------------------
 # postMessage handler pattern
@@ -128,5 +152,24 @@ def analyze_js(js_content: str, source_url: str, traffic_id: str) -> list[dict]:
             "snippet":     _snippet(js_content, line),
         })
         break
+
+    # ---- Post-process: source + redirect-sink co-occurrence ----------------
+    # When a URL source AND a redirect sink both appear in the same script
+    # and no URL validation guard is present → upgrade redirect sinks to
+    # "Unvalidated DOM Redirect" with high confidence.
+    has_url_source = any(
+        f["kind"] == "source" and f["name"] in (
+            "location.hash", "location.search", "location.href",
+            "document.URL", "window.name",
+        )
+        for f in results
+    )
+    has_no_validation = not _URL_VALIDATION_RE.search(js_content)
+
+    if has_url_source and has_no_validation:
+        for f in results:
+            if f["kind"] == "sink" and f["name"] in _REDIRECT_SINKS:
+                f["attack"]     = "Unvalidated DOM Redirect"
+                f["confidence"] = "high"
 
     return results
